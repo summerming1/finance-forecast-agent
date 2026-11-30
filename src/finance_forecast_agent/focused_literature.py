@@ -10,6 +10,7 @@ import copy
 import hashlib
 import json
 import re
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -305,7 +306,7 @@ def compact_research_context(prompt: dict, *, max_chars: int = 64000, advisor_wi
     if advisor_wire_version is not None:
         from .evidence_output_contract import (
             BATCH_SELECTOR,
-            COMPARISON_SELECTOR,
+            COMPARISON_PROFILES,
             DIRECT_BASIS_SELECTOR,
             DIRECT_TEST_SELECTOR,
             EVIDENCE_USE_SELECTOR,
@@ -341,7 +342,7 @@ def compact_research_context(prompt: dict, *, max_chars: int = 64000, advisor_wi
         )
         from .llm_adapters import serialize_prompt_payload
 
-        builders = {COMPARISON_SELECTOR: prepare_comparison_prompt, JUDGMENT_SELECTOR: prepare_judgments_prompt, DIRECT_TEST_SELECTOR: prepare_direct_tests_prompt, BATCH_SELECTOR: prepare_batch_prompt, EVIDENCE_USE_SELECTOR: prepare_evidence_use_prompt, SUMMARY_SELECTOR: prepare_summary_prompt, SLOTS_SELECTOR: prepare_slots_prompt, INTENT_SELECTOR: prepare_intent_prompt, OPERATION_SELECTOR: prepare_operation_prompt, WIRE: prepare_current_prompt, REVISION_WIRE: prepare_revision_prompt, GLOBAL_WIRE: prepare_global_prompt,
+        builders = {**{key: partial(prepare_comparison_prompt, profile=value) for key, value in COMPARISON_PROFILES.items()}, JUDGMENT_SELECTOR: prepare_judgments_prompt, DIRECT_TEST_SELECTOR: prepare_direct_tests_prompt, BATCH_SELECTOR: prepare_batch_prompt, EVIDENCE_USE_SELECTOR: prepare_evidence_use_prompt, SUMMARY_SELECTOR: prepare_summary_prompt, SLOTS_SELECTOR: prepare_slots_prompt, INTENT_SELECTOR: prepare_intent_prompt, OPERATION_SELECTOR: prepare_operation_prompt, WIRE: prepare_current_prompt, REVISION_WIRE: prepare_revision_prompt, GLOBAL_WIRE: prepare_global_prompt,
                     DELTA_WIRE: prepare_delta_prompt, LINKED_WIRE: prepare_linked_prompt,
                     DIRECT_BASIS_SELECTOR: prepare_direct_basis_prompt, SOURCE_CHOICE_SELECTOR: prepare_source_choice_prompt}
         if (advisor_wire_version not in builders or body.get('research_protocol_id') != 'evidence_research_v1'

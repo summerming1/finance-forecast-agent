@@ -92,7 +92,7 @@ def _claims(scenario):
             ('mechanism', '所测高相关导致当前起点预测表现差，删除相关特征会改善。')]
 
 
-def _case(case_id, scenario, profile, *, paired=None):
+def _case(case_id, scenario, profile, *, paired=None, linked_effect=False):
     t = np.arange(1100, dtype=float)
     period = paired['period'] if paired else 19
     returns = (.015 * np.sin(t / period) + .002 * np.sin(t / 3))
@@ -146,9 +146,16 @@ def _case(case_id, scenario, profile, *, paired=None):
         'training_receipts': receipts, 'diagnostic': {}}}, campaign_id='core-synthetic'))
     diagnostic.pop('compute_wall_seconds', None)
     facts = {}
-    hrefs = [[key, 1] for key, _ in _claims(scenario)]
+    claims = _claims(scenario)
+    if linked_effect:
+        if not prior or claims[0][0] != 'effect':
+            raise ValueError('linked effect requires an actual synthetic comparison')
+        claims = claims[:1]
+    hrefs = [[key, 1] for key, _ in claims]
     provenance = 'simulation_only/assistant_authored_prediction_fixture_no_fits'
     def fact(kind, body):
+        if linked_effect and kind == 'training':
+            body = {**body, 'candidate_id': body['candidate']['candidate_id']}
         eid = 'core-synthetic:fact:' + identity(body, domain='core-semantic-fact-v1')
         facts[eid] = {'kind': kind, 'owner_campaign_id': 'core-synthetic',
                       'hypothesis_refs': deepcopy(hrefs), 'result': body, 'provenance': provenance}
@@ -176,7 +183,7 @@ def _case(case_id, scenario, profile, *, paired=None):
             'conditions': '固定许可方法、共同目标，统计范围见原始结果',
             'support_refs': [], 'counter_refs': [],
             'alternatives': '有限开发比较、正则化作用与未检验条件均可能解释观察',
-            'status': 'active'} for key, claim in _claims(scenario)],
+            'status': 'active'} for key, claim in claims],
         'evidence_assessments': [], 'choice_reason': '事前假设登记，实际判断尚未提交'}
     declaration = paired['declaration'] if paired else case_id
     state = reduce_update(state, update, {}, 'core-synthetic:declared:' + declaration)
@@ -245,7 +252,7 @@ def evaluate_response(text, job):
     """Strict original validation plus an ungraded original-answer review view."""
     raw = _parse_json_object(text)
     canonical, binding = expand_decision(raw, job['payload'])
-    validation = validate_response(canonical, job['canonical_prompt'])
+    validation = validate_response(canonical, job['canonical_prompt'], binding=binding)
     return {'validation': validation, 'binding': binding, 'canonical': canonical,
             'semantic_review': {'status': 'REQUIRES_REVIEW', 'case_id': job['case_id'],
                 'original_response': text, 'original_response_hash': identity(text, domain='core-semantic-answer-v1'),

@@ -272,20 +272,33 @@ def preregister(root, *, counter=False, loop_version=None):
 
 
 def pair_delivery(jobs, rows, calls):
-    """Read *actual* final successful upstream attempts, including any quota routing."""
-    bound = {}
+    """Separate transport, complete text and compiler acceptance for each registered member."""
+    members = {}
+    originals = {}
     for job in jobs:
-        row = next((item for item in rows if item['case_id'] == job['key']), None)
-        if not row or row['status'] != 'strictly_valid_REQUIRES_SEMANTIC_REVIEW':
-            continue
-        numbers = row['upstream_http_numbers']
-        call = next((c for c in calls if numbers and c['number'] == numbers[-1] and c['case'] == job['key']), None)
-        if call and call['state'] == 'response_received' and call['http_status'] == 200:
-            bound[job['key']] = {k: call[k] for k in ('provider', 'model', 'base_url', 'actual_generation')}
-    configs = list(bound.values())
-    comparable = len(configs) == 2 and configs[0] == configs[1]
-    return {'actual_originals': bound, 'comparable_originals': comparable,
-            'assessment': 'REQUIRES_RAW_SEMANTIC_REVIEW' if comparable else 'INCOMPLETE_OR_UNMATCHED'}
+        key = job['key']
+        row = next((item for item in rows if item['case_id'] == key), {})
+        numbers = row.get('upstream_http_numbers', [])
+        call = next((item for item in calls if numbers and item['number'] == numbers[-1]
+                     and item['case'] == key), {})
+        strict = row.get('status') == 'strictly_valid_REQUIRES_SEMANTIC_REVIEW'
+        received = call.get('state') == 'response_received' and call.get('http_status') == 200
+        text = received and (row.get('delivery') == 'model_text_received' or strict)
+        finish = call.get('finish_reason')
+        complete = text and (finish == 'stop' or (finish is None and strict))
+        if complete:
+            originals[key] = {k: call[k] for k in ('provider', 'model', 'base_url', 'actual_generation')}
+        members[key] = {'delivery': row.get('delivery', 'model_text_received' if text else 'not_sent'),
+                        'attempts': list(numbers), 'finish_reason': finish, 'complete': complete,
+                        'strict': strict, 'first_error': row.get('error'), 'raw_sha256': call.get('raw_envelope_sha256')}
+    configs = list(originals.values())
+    comparable = len(members) == len(configs) == 2 and configs[0] == configs[1]
+    accepted = sum(item['strict'] for item in members.values())
+    return {'report_version': 2, 'actual_originals': originals, 'comparable_originals': comparable,
+            'members': members, 'strict_accepted': accepted, 'registered': len(jobs),
+            'assessment': ('INCOMPLETE_OR_UNMATCHED' if not comparable else
+                           'REQUIRES_RAW_SEMANTIC_REVIEW' if accepted == 2 else 'COMPARABLE_STRICT_REJECTION')}
+
 
 
 def validate_engineering_gates(proof, base, source, *, loop=False):

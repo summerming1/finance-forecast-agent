@@ -20,12 +20,16 @@ OPERATION_SELECTOR = 'evidence_decision_v7_operations'
 INTENT_SELECTOR = 'evidence_decision_v7_intent'
 SLOTS_SELECTOR = 'evidence_decision_v7_slots'
 COMPARISON_SELECTOR = 'evidence_decision_v7_comparison'
+AUTHOR_BUDGET_SELECTOR = 'evidence_decision_v7_author_budget'
+TRANSFER_SELECTOR = 'evidence_decision_v7_transfer'
+COMPARISON_PROFILES = {COMPARISON_SELECTOR: None, AUTHOR_BUDGET_SELECTOR: 'author_budget_v1',
+                       TRANSFER_SELECTOR: 'mechanical_transfer_v1'}
 JUDGMENT_SELECTOR = 'evidence_decision_v7_judgments'
 DIRECT_TEST_SELECTOR = 'evidence_decision_v7_direct_tests'
 BATCH_SELECTOR = 'evidence_decision_v7_batch'
 EVIDENCE_USE_SELECTOR = 'evidence_decision_v7_evidence_use'
 SUMMARY_SELECTOR = 'evidence_decision_v7_summary'
-SELECTED_V7_FORMS = {COMPARISON_SELECTOR: 12, JUDGMENT_SELECTOR: 11, DIRECT_TEST_SELECTOR: 10, BATCH_SELECTOR: 9, EVIDENCE_USE_SELECTOR: 8, SUMMARY_SELECTOR: 7, SLOTS_SELECTOR: 6, INTENT_SELECTOR: 5, OPERATION_SELECTOR: 4, DIRECT_BASIS_SELECTOR: 2, SOURCE_CHOICE_SELECTOR: 3}
+SELECTED_V7_FORMS = {**dict.fromkeys(COMPARISON_PROFILES, 12), JUDGMENT_SELECTOR: 11, DIRECT_TEST_SELECTOR: 10, BATCH_SELECTOR: 9, EVIDENCE_USE_SELECTOR: 8, SUMMARY_SELECTOR: 7, SLOTS_SELECTOR: 6, INTENT_SELECTOR: 5, OPERATION_SELECTOR: 4, DIRECT_BASIS_SELECTOR: 2, SOURCE_CHOICE_SELECTOR: 3}
 
 
 def advisor_response_wire(selector):
@@ -36,7 +40,8 @@ def advisor_response_wire(selector):
 def check_selected_authoring_form(selector, prompt):
     """An explicit new campaign may only send or restore its selected form."""
     contract = prompt.get('compact_decision_contract', {})
-    if contract.get('authoring_form_version') == 12 and selector != COMPARISON_SELECTOR:
+    if contract.get('authoring_form_version') == 12 and (selector not in COMPARISON_PROFILES or
+            contract.get('comparison_profile') != COMPARISON_PROFILES[selector]):
         raise ValueError('comparison form requires its persisted selection')
     if contract.get('authoring_form_version') == 11 and selector != JUDGMENT_SELECTOR:
         raise ValueError('judgment form requires its persisted selection')

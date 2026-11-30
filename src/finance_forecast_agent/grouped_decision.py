@@ -39,7 +39,7 @@ _LINKED_MEASURE_RULE = ('按F核对原预期、参照、方向和各折。DQ-06�
 _FORM_ROOT = '根键均必填：'
 
 
-def _authoring_form_rules(schema, version=1, *, exact_reuse=False, basis_limited=False):
+def _authoring_form_rules(schema, version=1, *, exact_reuse=False, basis_limited=False, profile=None):
     from .decision_state_delta import LINKED_AUTHORED_CLAIM, LINKED_TRAINING_CLAIM
 
     # The shared schema already publishes its exact closed root property table.
@@ -47,7 +47,11 @@ def _authoring_form_rules(schema, version=1, *, exact_reuse=False, basis_limited
     root_keys = ','.join(sorted(schema['properties'])) if 'required' in schema else 'output_schema.properties'
     if version == 12:
         from .decision_comparison import LIMIT_RULE, RULES
-        return [*RULES, LIMIT_RULE] if basis_limited else list(RULES)
+        rules = [*RULES, LIMIT_RULE] if basis_limited else list(RULES)
+        if profile:
+            from .decision_comparison import profile_rules
+            rules.extend(profile_rules(profile))
+        return rules
     if version == 11:
         from .decision_judgments import RULES
         return list(RULES)
@@ -639,9 +643,11 @@ def _research_action_context(prompt, bindings, all_cards, *, menu_revision=None,
 
 
 def prepare_prompt(prompt, *, contract_version=CONTRACT, measurement_readings=True, action_predictions=True,
-                   linked_guidance_version=2, authoring_form=True, direct_basis=False, source_choice=False, operation=False, intent=False, slots=False, summary=False, evidence_use=False, batch=False, direct_tests=False, judgments=False, comparison=False):
+                   linked_guidance_version=2, authoring_form=True, direct_basis=False, source_choice=False, operation=False, intent=False, slots=False, summary=False, evidence_use=False, batch=False, direct_tests=False, judgments=False, comparison=False, comparison_profile=None):
     if prompt.get('advisor_wire_version') in {WIRE, REVISION_WIRE, GLOBAL_WIRE, DELTA_WIRE, LINKED_WIRE} and 'compact_decision_contract' in prompt:
         verify_prompt(prompt)
+        if comparison and prompt['compact_decision_contract'].get('comparison_profile') != comparison_profile:
+            raise ValueError('frozen comparison profile differs from requested profile')
         if prompt['advisor_wire_version'] != _wire(contract_version):
             raise ValueError('grouped wire differs from the requested contract')
         return deepcopy(prompt)
@@ -700,6 +706,11 @@ def prepare_prompt(prompt, *, contract_version=CONTRACT, measurement_readings=Tr
     if operation:
         c['reuse_menu_version'] = 1
         c['selection_policy_reading'] = _selection_reading(original)
+    if comparison_profile is not None:
+        from .evidence_output_contract import COMPARISON_PROFILES
+        if not comparison or comparison_profile not in COMPARISON_PROFILES.values():
+            raise ValueError('unknown comparison profile')
+        c['comparison_profile'] = comparison_profile
     if comparison:
         c['basis_limit_version'] = 1
     if direct_basis or source_choice:
@@ -814,10 +825,13 @@ def prepare_prompt(prompt, *, contract_version=CONTRACT, measurement_readings=Tr
     if batch:
         from .decision_batch import feedback_view
         c['batch_feedback'] = feedback_view(original, b)
+    if comparison_profile == 'mechanical_transfer_v1':
+        from .decision_comparison import source_obligations
+        c['source_obligations'] = source_obligations(c)
     c['output_schema'] = output_schema(body)
     if c.get('decision_guidance_version') == 2 and authoring_form:
         c.setdefault('authoring_form_version', 1)
-        body['rules'] = _authoring_form_rules(c['output_schema'], c['authoring_form_version'], exact_reuse='reuse_menu_version' in c, basis_limited='basis_limit_version' in c)
+        body['rules'] = _authoring_form_rules(c['output_schema'], c['authoring_form_version'], exact_reuse='reuse_menu_version' in c, basis_limited='basis_limit_version' in c, profile=c.get('comparison_profile'))
     from .llm_adapters import serialize_prompt_payload
     from .research_state import measure_prompt, project_evidence_references
     def finish():
@@ -831,7 +845,7 @@ def prepare_prompt(prompt, *, contract_version=CONTRACT, measurement_readings=Tr
         c['schema_style']='shared'
         c['output_schema']=output_schema(body,compact=True)
         if 'authoring_form_version' in c:
-            body['rules'] = _authoring_form_rules(c['output_schema'], c['authoring_form_version'], exact_reuse='reuse_menu_version' in c, basis_limited='basis_limit_version' in c)
+            body['rules'] = _authoring_form_rules(c['output_schema'], c['authoring_form_version'], exact_reuse='reuse_menu_version' in c, basis_limited='basis_limit_version' in c, profile=c.get('comparison_profile'))
         if contract_version != LINKED_CONTRACT:
             body['rules'][0]='短中文，按共享Schema动作分支填全字段；禁额外键/null占位。'
         packet=finish()
@@ -888,9 +902,9 @@ def _selection_reading(original):
     return {'reference': policy['reference'], 'minimum_improvement': f"{policy['min_relative_mae_improvement'] * 100:.12g}%"}
 
 
-def prepare_comparison_prompt(prompt):
+def prepare_comparison_prompt(prompt, *, profile=None):
     return prepare_prompt(prompt, contract_version=LINKED_CONTRACT, source_choice=True, operation=True, intent=True,
-                          slots=True, summary=True, batch=True, comparison=True)
+                          slots=True, summary=True, batch=True, comparison=True, comparison_profile=profile)
 
 
 def prepare_judgments_prompt(prompt):
@@ -972,6 +986,17 @@ def verify_prompt(prompt):
     rules = original.get('rules', [])
     if c.get('authoring_form_version') in (4, 5, 6, 7, 8, 9, 10, 11, 12) and c.get('selection_policy_reading') != _selection_reading(original):
         raise ValueError('percentage reading differs from the frozen adoption policy')
+    if 'comparison_profile' in c:
+        from .evidence_output_contract import COMPARISON_PROFILES
+        if (c['comparison_profile'] not in set(COMPARISON_PROFILES.values()) - {None}
+                or c.get('basis_limit_version') != 1):
+            raise ValueError('unregistered comparison profile')
+    if c.get('comparison_profile') == 'mechanical_transfer_v1':
+        from .decision_comparison import source_obligations
+        if c.get('source_obligations') != source_obligations(c):
+            raise ValueError('source obligation view differs from frozen evidence')
+    elif 'source_obligations' in c:
+        raise ValueError('source obligations require the transfer profile')
     if 'basis_limit_version' in c and (c.get('authoring_form_version') != 12 or
             type(c['basis_limit_version']) is not int or c['basis_limit_version'] != 1):
         raise ValueError('unknown comparison basis limits')
@@ -981,7 +1006,7 @@ def verify_prompt(prompt):
     if form:
         if (not linked or type(c['authoring_form_version']) is not int or c['authoring_form_version'] not in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
                 or c.get('decision_guidance_version') != 2
-                or rules != _authoring_form_rules(c['output_schema'], c['authoring_form_version'], exact_reuse='reuse_menu_version' in c, basis_limited='basis_limit_version' in c)):
+                or rules != _authoring_form_rules(c['output_schema'], c['authoring_form_version'], exact_reuse='reuse_menu_version' in c, basis_limited='basis_limit_version' in c, profile=c.get('comparison_profile'))):
             raise ValueError('unrecognized or unbound decision guidance authoring form')
         if c['authoring_form_version'] in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12):
             # Persistence sorts dictionary keys (F10 before F2). Restore the
@@ -1319,6 +1344,12 @@ def expand_decision(response, prompt, *, accepted_context=None, _producer_order=
                     item['comparison'] = comparisons[item['slot']]
         binding['research_intents'] = intent_bindings
         binding['field_provenance']['decision_relations'] = 'authored motivation and directly tested claims have distinct identities'
+    if c.get('comparison_profile'):
+        from .focused_diagnostics import author_design_budget
+        binding['design_budgets'] = [
+            author_design_budget(row['research_design'], response['actions'][i]) if 'research_design' in row else None
+            for i, row in enumerate(canonical['hypotheses'])]
+        binding['comparison_profile'] = c['comparison_profile']
     return canonical, binding
 
 

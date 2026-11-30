@@ -33,7 +33,7 @@ const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/st
 global.window={addEventListener(){}};
 for (const name of ['core.js','forms.js']) vm.runInThisContext(fs.readFileSync(process.argv[1]+'/'+name,'utf8'));
 Object.assign(S.draft,{change_scope:'feature_window_model',research_protocol_id:'evidence_research_v1'});
-for(const version of ['evidence_decision_v7','evidence_decision_v7_direct','evidence_decision_v7_sources','evidence_decision_v7_operations','evidence_decision_v7_evidence_use','evidence_decision_v7_batch','evidence_decision_v7_direct_tests','evidence_decision_v7_judgments','evidence_decision_v7_comparison']){
+for(const version of ['evidence_decision_v7','evidence_decision_v7_direct','evidence_decision_v7_sources','evidence_decision_v7_operations','evidence_decision_v7_evidence_use','evidence_decision_v7_batch','evidence_decision_v7_direct_tests','evidence_decision_v7_judgments','evidence_decision_v7_comparison','evidence_decision_v7_author_budget','evidence_decision_v7_transfer']){
   S.draft.advisor_wire_version=version;
   assert.equal(formPayload().advisor_wire_version,version);
   const options=evidenceProtocolForm().split('id="draft-advisor_wire_version"')[1].split('</select>')[0];
@@ -278,3 +278,7 @@ def test_judgments_parent_child_delivery(tmp_path, monkeypatch):
 
 def test_comparison_parent_child_delivery(tmp_path, monkeypatch):
     _check_parent_child_delivery(tmp_path, monkeypatch, 'evidence_decision_v7_comparison', 12)
+
+
+def test_transfer_parent_child_delivery(tmp_path, monkeypatch):
+    _check_parent_child_delivery(tmp_path, monkeypatch, 'evidence_decision_v7_transfer', 12)

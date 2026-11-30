@@ -15,6 +15,73 @@ LIMIT_RULE = f'每行动选直接依据，F含所选E关联事实及follow来源
 ROLES = ('describe', 'model', 'training_window', 'feature_contribution', 'audit')
 
 
+BUDGET_RULE = '每个训练设计的reason、test.question/alternative/falsifier及四个branches合计最多1000个作者字符，各字段原上限仍适用。expected归行动预期，另受字段上限。'
+TRANSFER_RULE = ('basis可省略为空。只把真正共同使用的F/E列入basis。选择E时按source_obligations办理所列F（每个F的列表只列先前已评的H）：'
+                 '每个tests中的H要评或显式暂缓，已评仅复用精确版本；工作清单自己的pending/反证仍需办理。'
+                 '跟随比较会带入该F。只启发下一步的旧判断可用drives。诊断仅填写不唯一的scope/pairs/factor；'
+                 '消融/简化可省固定metric_scope。两命题共引七条未办事实需14项判断，本答最多12项。')
+
+
+def profile_rules(profile):
+    if profile == 'author_budget_v1':
+        return [BUDGET_RULE]
+    if profile == 'mechanical_transfer_v1':
+        return [BUDGET_RULE, TRANSFER_RULE]
+    raise ValueError('unknown comparison guidance')
+
+
+def source_obligations(contract):
+    """Show the lookup at the cited E; future versions cannot inherit an earlier judgment."""
+    rows = contract['version_evidence_worklist']['rows']
+    return {source: {fact: [handle for handle, _, _, evaluated in rows if fact in evaluated]
+                     for fact in facts}
+            for source, facts in contract['experiment_fact_links'].items() if facts}
+
+
+def diagnostic_defaults(measurement):
+    from .diagnostic_measurements import measurement_contract
+    item = measurement_contract()['measurements'][measurement]
+    defaults = {}
+    if len(item['scopes']) == 1:
+        defaults['scope'] = item['scopes'][0]
+    if item['pairs'] == 'none':
+        defaults['pairs'] = []
+    if not item['factor_required']:
+        defaults['factor'] = None
+    return defaults
+
+
+def transfer_shape(branch):
+    fields = branch['properties']
+    optional = {'basis'}
+    if 'measurement' in fields:
+        optional.update(('scope', 'pairs', 'factor'))
+        for variant in branch['oneOf']:
+            names = variant['properties']['measurement']['propertyNames']['enum']
+            required = [key for key in ('scope', 'pairs', 'factor')
+                        if any(key not in diagnostic_defaults(name) for name in names)]
+            if required:
+                variant['required'] = required
+    if 'const' in fields.get('metric_scope', {}):
+        optional.add('metric_scope')
+    branch['required'] = [name for name in branch['required'] if name not in optional]
+
+
+def apply_transfer(action):
+    defaults = {'basis': []}
+    if 'measurement' in action:
+        defaults.update(diagnostic_defaults(next(iter(action['measurement']))))
+    if action['action'] in ('ablate', 'simplify'):
+        from .evidence_output_contract import DESIGN_ACTION_RECIPES, DESIGN_RECIPE_QUESTIONS
+        recipe, = DESIGN_ACTION_RECIPES[action['action']]
+        scope, = DESIGN_RECIPE_QUESTIONS[recipe]
+        defaults['metric_scope'] = scope
+    for key, value in defaults.items():
+        if key in action and key != 'basis' and action[key] != value:
+            raise ValueError('conflicting fixed field: ' + key)
+        action.setdefault(key, value)
+
+
 def _views(contract):
     table = contract['numeric_facts']['views']
     return {row['scope_ref']: row for values in table['rows']
@@ -66,6 +133,8 @@ def shape(root, contract):
                                     {'type': 'string', 'maxLength': 16},
                                     wire._array(wire._enum(contract['bindings']['controls']), 2, 1)]}}
             branch['required'].append('compare')
+        if contract.get('comparison_profile') == 'mechanical_transfer_v1':
+            transfer_shape(branch)
 
 
 def _pair(view, contract):
@@ -127,6 +196,8 @@ def project(raw, original):
                                  'subject': view['subject'], 'reference': view['reference'], 'scope': view['scope']})
         group['observations'] = judgments
     for action in raw['actions']:
+        if c.get('comparison_profile') == 'mechanical_transfer_v1':
+            apply_transfer(action)
         (slot, reason), = action['reason'].items()
         action['slot'], action['reason'] = slot, reason
         selected = action.pop('basis')

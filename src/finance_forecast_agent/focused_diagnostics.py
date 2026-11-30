@@ -1,5 +1,6 @@
 """V24 pure projections of accepted evidence; no fit, network or runtime authority."""
 import hashlib
+import json
 import time
 from copy import deepcopy
 
@@ -744,7 +745,32 @@ def default_design(recipe, *, question=None, basis="domain_hypothesis", symptom_
             "falsification_condition": "Frozen deterministic observation does not meet its predeclared direction"}
 
 
-def bind_design(design, hypothesis, candidate, results, prompt):
+def author_design_budget(design, authored=None):
+    """One canonical destination per distinct author field; verify the raw origin during expansion."""
+    decision = design['decision']
+    feedback = decision['feedback_update']
+    fields = {'reason': decision['priority_reason'], 'question': decision['experiment_question'],
+              'alternative': design['competing_explanation'], 'falsifier': design['falsification_condition'],
+              'supports': feedback['supports'], 'weakens': feedback['weakens'],
+              'insufficient': feedback['not_distinguished'], 'after_batch': feedback['next_step']}
+    if authored is not None:
+        reason, = authored['reason'].values()
+        test = authored['test']
+        source = {'reason': reason, **{k: test[k] for k in ('question', 'alternative', 'falsifier')},
+                  **test['branches']}
+        if source != fields:
+            raise ValueError('training design differs from original scientific fields')
+    counts = {k: len(v) for k, v in fields.items()}
+    size = len(json.dumps(design, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode('utf8'))
+    # At most six escaped bytes/character, eight references of 160 characters,
+    # and 2048 bytes for fixed syntax, handles and compiler constants.
+    if sum(counts.values()) > DESIGN_TOTAL_LIMIT or size > 6 * (DESIGN_TOTAL_LIMIT + 8 * 160) + 2048:
+        raise ValueError('research design exceeds frozen author or serialized byte budget')
+    return {'version': 1, 'characters_by_source': counts, 'author_characters': sum(counts.values()),
+            'serialized_bytes': size}
+
+
+def bind_design(design, hypothesis, candidate, results, prompt, *, author_budget=None):
     from .focused_adaptive import EvidenceIndex
     if candidate is None:
         if design is None:
@@ -761,7 +787,10 @@ def bind_design(design, hypothesis, candidate, results, prompt):
         if design.get("decision_version") != DECISION_VERSION:
             raise ValueError("unknown research decision version")
         validate_decision(design.get("decision"), prompt["evidence_projection"])
-    if policy.get("design_text_budget"):
+    if author_budget is not None:
+        if author_budget != author_design_budget(design):
+            raise ValueError('training design budget differs from accepted source')
+    elif policy.get("design_text_budget"):
         def text_size(value):
             if isinstance(value, str):
                 return len(value)

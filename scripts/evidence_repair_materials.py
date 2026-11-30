@@ -242,7 +242,7 @@ def prepare_blind(seed=20261024):
         'sends':'Only each entry.payload; mapping, topic, variant and rubric stay local.'}
 
 
-def validate_response(raw, prompt):
+def validate_response(raw, prompt, *, binding=None):
     """Validate exactly as returned. Never fill href/update/design/AST or retry."""
     from finance_forecast_agent.llm_adapters import _parse_json_object
     advice=_parse_json_object(raw) if isinstance(raw,str) else copy.deepcopy(raw)
@@ -253,8 +253,9 @@ def validate_response(raw, prompt):
         max_count=prompt['max_hypotheses'],visible_evidence=prompt['evidence_projection'],
         candidate_lookup=candidates,fixed_model=candidates['start'])
     results={k:SimpleNamespace(candidate=v) for k,v in candidates.items()}
-    for (hypothesis,candidate),design in zip(compiled,designs,strict=True):
-        bind_design(design,hypothesis,candidate,results,prompt)
+    for i, ((hypothesis,candidate),design) in enumerate(zip(compiled,designs,strict=True)):
+        budget = binding['design_budgets'][i] if binding and binding.get('comparison_profile') else None
+        bind_design(design,hypothesis,candidate,results,prompt,author_budget=budget)
     from finance_forecast_agent.focused_research import validate_feature_fit_budget
     required=validate_feature_fit_budget(compiled,{v.fingerprint for v in candidates.values()},4,
         prompt['remaining_budget']['remaining_fit_calls'])

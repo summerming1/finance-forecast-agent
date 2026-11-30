@@ -13,7 +13,7 @@ from .evidence_output_contract import (
     ASSESSMENTS,
     BASIS_KINDS,
     BATCH_SELECTOR,
-    COMPARISON_SELECTOR,
+    COMPARISON_PROFILES,
     DECISION_VERSION,
     DIRECT_BASIS_SELECTOR,
     DIRECT_TEST_SELECTOR,
@@ -236,9 +236,9 @@ def _share_schema(schema, *, minimum=100, anchors=False):
 
 def prepare_prompt(prompt, *, wire_version=None):
     """Replace output instructions only. Preserve every permission-filtered fact."""
-    if wire_version == COMPARISON_SELECTOR:
+    if wire_version in COMPARISON_PROFILES:
         from .grouped_decision import prepare_comparison_prompt
-        packet = prepare_comparison_prompt(prompt)
+        packet = prepare_comparison_prompt(prompt, profile=COMPARISON_PROFILES[wire_version])
         check_selected_authoring_form(wire_version, packet)
         return packet
     if wire_version == JUDGMENT_SELECTOR:

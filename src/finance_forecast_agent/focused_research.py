@@ -2045,7 +2045,9 @@ class FocusedResearchController:
             default_seed=self.estimator_seed, feature_registry=self.feature_registry, fixed_model=self.research_start)
         out = []
         for (hypothesis, candidate), design in zip(compiled, designs, strict=True):
-            bound = bind_design(design, hypothesis, candidate, result_lookup, prompt)
+            new_budget = (wire_binding['design_budgets'][len(out)]
+                          if wire_binding and wire_binding.get('comparison_profile') else None)
+            bound = bind_design(design, hypothesis, candidate, result_lookup, prompt, author_budget=new_budget)
             if candidate is not None and candidate.training_policy is not None:
                 from .focused_methods import training_scopes
                 bound['method_contract']['training_plan'] = training_scopes(self.frame, candidate.training_policy,
