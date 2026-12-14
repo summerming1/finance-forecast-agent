@@ -49,7 +49,11 @@ def render() -> None:
         snapshot = service.snapshot()
         snapshot["errors"].append(_error_message(exc))
     if snapshot["current"]:
-        ui["candidate_id"] = snapshot["current"]["selected_candidate_id"]
+        current = snapshot["current"]
+        manual = (current["request"].get("options") or {}).get("manual_experiment")
+        # A control that finished first is only a temporary fallback while polling.
+        if not manual or ui["candidate_id"] or current["payload"].get("execution_status") == "completed":
+            ui["candidate_id"] = current["selected_candidate_id"]
     component = components.declare_component("agent_workspace", path=str(Path(__file__).parent / "workspace_frontend"))
     event = component(
         snapshot=snapshot, response=ui["response"], scope_id=scope, key="agent-workspace:" + scope, default=None

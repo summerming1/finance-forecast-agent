@@ -57,7 +57,7 @@ const MODEL_NAMES = {ridge_regression:'Ridge',random_forest_regressor:'Random Fo
 const FEATURE_NAMES = {base_lags:'滞后收益',momentum:'动量',volatility:'波动率',liquidity:'成交量变化',external_numeric:'审核扩展特征'};
 const BASE_LABELS = {baseline_zero:'B1',baseline_mean:'B2',baseline_median:'B3',baseline_ridge:'B4',baseline_rf:'B5',baseline_gbdt:'B6',user_start:'用户起点'};
 const DEFAULT_DRAFT = {step:1,advisor_wire_version:'evidence_decision_v6',project_id:'',project_dir:'',notes:'',entry_mode:'goal',family:'ridge_regression',params:'{"alpha":1}',starting_groups:['base_lags'],change_scope:'explore',research_protocol_id:'',evidence_send_consent:false,feature_arm:'adaptive_batch',search_seed:42,raw_path:'',source_metadata:'',input_kind:'yahoo',groups:['base_lags','momentum','volatility','liquidity'],data_consent:false,source_name:'',license_status:'',provenance_type:'external_user_declared',column_map:'{}',advanced_contract:false,contract_json:'{}',ext_name:'',ext_version:'1',ext_reviewer:'',ext_source:'',ext_approved:false,mode:'deterministic',preset:'quick',max_rounds:3,max_new_candidates_per_round:2,max_fit_calls:40,max_advisor_calls:12,max_http_requests:48,max_provider_seconds:3600,fixture_dir:'',replay_map:'{}',literature_project:'',literature_ids:[],live_consent:false};
-const S = {snapshot:null,view:'projects',drawer:null,filter:'all',query:'',sort:false,baselines:false,expanded:{},draft:{...DEFAULT_DRAFT},preview:null,literature:[],scope:'',busy:null,sidebar:false,modal:null,error:'',uncertain:false};
+const S = {snapshot:null,view:'projects',drawer:null,filter:'all',query:'',sort:false,baselines:false,expanded:{},draft:{...DEFAULT_DRAFT},preview:null,literature:[],scope:'',busy:null,sidebar:false,modal:null,error:'',uncertain:false,manual:null,fold:0,asTable:false,libraryQuery:'',queueFilter:'all',round:'all',lineageId:null,readingPositions:{}};
 let pending = null, pollTimer = null, toastTimer = null, modalFocus = null;
 const fmt = (n,d=5) => typeof n==='number' && Number.isFinite(n) ? n.toFixed(d) : '—';
 const short = id => BASE_LABELS[id] || (String(id||'').match(/^r(\d+)_c(\d+)/)?.slice(1).map((v,i)=>(i?'C':'R')+v).join('·')) || String(id||'').slice(-12);
@@ -90,25 +90,55 @@ window.addEventListener('message',event=>{
   const {snapshot,response,scope_id}=event.data.args||{};
   if(!snapshot)return;
   if(S.scope!==scope_id){
+    S.manual=null;S.preview=null;S.draft={...DEFAULT_DRAFT};S.uncertain=false;
+    if(S.modal)closeModal();resetReading();
     S.scope=scope_id;
     try{const d=JSON.parse(sessionStorage.getItem('ffa-ui-draft:'+S.scope)||'null');if(d)S.draft={...DEFAULT_DRAFT,advisor_wire_version:undefined,...d};S.uncertain=!!sessionStorage.getItem('ffa-ui-pending:'+S.scope)}catch(_){}
     if(!S.draft.project_dir)S.draft.project_dir=snapshot.config.default_project;
     S.view=snapshot.current?'research':'projects';
   }
+  // A late render cannot replace a selection that is still awaiting its matching acknowledgment.
+  if(pending?.action==='select' && response?.id!==pending.id)return;
+  if(curr()?.link.project_id!==snapshot.current?.link.project_id ||
+     curr()?.payload.campaign.campaign_id!==snapshot.current?.payload.campaign.campaign_id)resetReading();
   S.snapshot=snapshot;
   const p=pending;
   if(p&&response?.id===p.id){
-    pending=null;S.busy=null;markPending(null);S.uncertain=false;
+    pending=null;S.busy=null;
+    if(['create','refit','continue','resume','review','cancel','register_project'].includes(p.action)){
+      markPending(null);S.uncertain=false;
+    }
     if(response.ok){p.resolve(response.result||{})}else{S.error=response.error||'操作被拒绝';p.reject(new Error(S.error))}
   }
   render(true);setHeight();schedulePoll();
 });
 window.addEventListener('resize',setHeight);
-function schedulePoll(){clearTimeout(pollTimer);if(!curr()||S.view==='new')return;const status=curr().task.status;if(['running','starting','queued'].includes(status))pollTimer=setTimeout(()=>{if(!pending)rpc('refresh').catch(()=>{});else schedulePoll()},2500)}
+function schedulePoll(){
+ clearTimeout(pollTimer);
+ if(!curr() || ['new','queue','archive','projects','guide'].includes(S.view) || S.modal)return;
+ if(['running','starting','queued'].includes(curr().task.status))
+   pollTimer=setTimeout(()=>{if(!pending&&!S.modal)rpc('refresh').catch(showError);else schedulePoll()},2500);
+}
 function toast(text){clearTimeout(toastTimer);document.getElementById('toast-root').innerHTML=`<div class="toast" role="status">${I('info','small-icon')}${esc(text)}</div>`;toastTimer=setTimeout(()=>document.getElementById('toast-root').innerHTML='',4500)}
 function showError(error){S.error=String(error.message||error);render(true);toast(S.error)}
-function changeView(view){S.view=view;S.drawer=null;S.sidebar=false;S.error='';render();saveDraft();schedulePoll()}
-function openModal(title,body,actions){modalFocus=document.activeElement;S.modal=title;document.getElementById('modal-root').innerHTML=`<div class="modal-backdrop"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-heading"><div class="modal-head"><h2 id="modal-heading">${esc(title)}</h2><button class="icon-button" data-action="close-modal" aria-label="关闭对话框">${I('close')}</button></div><div class="modal-body">${body}</div><div class="modal-foot">${actions||btn('close-modal','关闭')}</div></section></div>`;document.querySelector('.modal input,.modal button')?.focus()}
-function closeModal(){S.modal=null;document.getElementById('modal-root').innerHTML='';if(modalFocus?.isConnected)modalFocus.focus();modalFocus=null}
+function resetReading(){
+ Object.assign(S,{filter:'all',sort:false,query:'',expanded:{},baselines:false,fold:0,asTable:false,round:'all',lineageId:null,readingPositions:{},drawer:null});
+}
+function changeView(view){
+ const scroll=document.querySelector('.main-scroll');
+ if(scroll)S.readingPositions[S.view]=scroll.scrollTop;
+ S.view=view;S.drawer=null;S.sidebar=false;S.error='';
+ render();
+ const pane=document.querySelector('.main-scroll');
+ if(pane)pane.scrollTop=S.readingPositions[view]||0;
+ saveDraft();schedulePoll();
+}
+function openModal(title,body,actions){if(!S.modal)modalFocus={node:document.activeElement,action:document.activeElement?.dataset.action};S.modal=title;clearTimeout(pollTimer);document.getElementById('modal-root').innerHTML=`<div class="modal-backdrop"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-heading"><div class="modal-head"><h2 id="modal-heading">${esc(title)}</h2><button class="icon-button" data-action="close-modal" aria-label="关闭对话框">${I('close')}</button></div><div class="modal-body">${body}</div><div class="modal-foot">${actions||btn('close-modal','关闭')}</div></section></div>`;document.querySelector('.modal input,.modal button')?.focus()}
+function closeModal(){
+ S.modal=null;S.manual=null;
+ document.getElementById('modal-root').innerHTML='';
+ const target=modalFocus?.node?.isConnected?modalFocus.node:
+   [...document.querySelectorAll('#app [data-action]')].find(b=>b.dataset.action===modalFocus?.action&&b.offsetWidth);
+ target?.focus({preventScroll:true});modalFocus=null;schedulePoll();
+}
 function download(data){if(!data?.base64)throw new Error('服务器未返回有效产物');const bytes=Uint8Array.from(atob(data.base64),c=>c.charCodeAt(0));const url=URL.createObjectURL(new Blob([bytes],{type:data.mime}));const a=document.createElement('a');a.href=url;a.download=data.filename;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),3000)}
-

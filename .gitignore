@@ -37,3 +37,6 @@ projects/**/task_queue/
 projects/**/requests/
 projects/**/missions/
 projects/**/models/
+
+# Local synthetic window walkthrough and isolated state
+/window-example/
