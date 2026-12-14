@@ -78,7 +78,7 @@ def _result(candidate, art):
         'completed','development_only',0.,prediction_rows=art['rows'])
 
 
-def build_case(topic: int, variant: int, case_id: str):
+def build_case(topic: int, variant: int, case_id: str, *, archived=False):
     """Only the problem dimension and its derived identities differ in a pair."""
     owner='synthetic-parent' if topic==5 else 'synthetic-current'
     start=_candidate('start');other=_candidate('comparison',rolling=True)
@@ -108,6 +108,9 @@ def build_case(topic: int, variant: int, case_id: str):
     if 'comparison' in objects:prior=[_result(other,other_art)]
     corr={**correlation_summary(returns[64:820],returns[63:819]),
         'variables':['return_1','return_lag_1'],'scope':'first_fold_selected_train'}
+    if archived:
+        from frozen_synthetic_pearson import archived_pearson
+        corr['pearson'] = archived_pearson(data_id, corr['pearson'])
     # Derive frozen group n/MAE using the real dispatcher; synthetic masks are
     # explicitly not actual fit receipts. No source row array goes into payload.
     raw_splits=[(np.arange(64,820+i*63),np.arange(821+i*63,884+i*63)) for i in range(4)]
@@ -227,13 +230,13 @@ def build_case(topic: int, variant: int, case_id: str):
     return p
 
 
-def prepare_blind(seed=20261024):
+def prepare_blind(seed=20261024, *, archived=False):
     rng=random.Random(seed);ids=rng.sample(range(100000,999999),12);entries=[]
     for topic in range(6):
         for variant in range(2):
             cid='case-'+str(ids[2*topic+variant])
             entries.append({'case_id':cid,'topic':topic+1,'variant':variant,
-                'rubric':RUBRICS[topic],'payload':build_case(topic,variant,cid)})
+                'rubric':RUBRICS[topic],'payload':build_case(topic,variant,cid,archived=archived)})
     rng.shuffle(entries)
     return {'schema_version':'evidence_semantic_blind_preparation_v2','seed':seed,
         'status':'PREPARED_NOT_CALLED','entries':entries,

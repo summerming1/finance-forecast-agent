@@ -35,7 +35,7 @@ from finance_forecast_agent.research_state import (
 )
 
 
-def build_numeric_case(index: int, control_mae: float, fold_errors: tuple[float, ...], seed: int):
+def build_numeric_case(index: int, control_mae: float, fold_errors: tuple[float, ...], seed: int, *, archived=False):
     """Recompute every synthetic numerical view from one new prediction path."""
     topic, variant, case_id = 4, 0, f'numeric-{510000+index}'
     owner='synthetic-parent' if topic==5 else 'synthetic-current'
@@ -65,6 +65,9 @@ def build_numeric_case(index: int, control_mae: float, fold_errors: tuple[float,
     if 'comparison' in objects:prior=[_result(other,other_art)]
     corr={**correlation_summary(returns[64:820],returns[63:819]),
         'variables':['return_1','return_lag_1'],'scope':'first_fold_selected_train'}
+    if archived:
+        from frozen_synthetic_pearson import archived_pearson
+        corr['pearson'] = archived_pearson(data_id, corr['pearson'])
     # Derive frozen group n/MAE using the real dispatcher; synthetic masks are
     # explicitly not actual fit receipts. No source row array goes into payload.
     raw_splits=[(np.arange(64,820+i*63),np.arange(821+i*63,884+i*63)) for i in range(4)]
@@ -185,7 +188,7 @@ def build_numeric_case(index: int, control_mae: float, fold_errors: tuple[float,
 
 
 
-def prepare_numeric_cases():
+def prepare_numeric_cases(*, archived=False):
     specs = [
         (1, .03, (.0315, .0285, .0285, .0285), 2026102901),
         (2, .025, (.02494,) * 4, 2026102902),
@@ -194,7 +197,7 @@ def prepare_numeric_cases():
     ]
     entries=[]
     for index,control,folds,seed in specs:
-        payload=build_numeric_case(index,control,folds,seed)
+        payload=build_numeric_case(index,control,folds,seed,archived=archived)
         body=next(iter(payload['evidence_research']['evidence'].values()))['result']
         actual_control=body['control']['mae'];actual_candidate=body['candidate']['mae']
         ratio=(actual_control-actual_candidate)/actual_control

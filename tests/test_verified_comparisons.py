@@ -114,3 +114,29 @@ def test_download_is_bound_to_same_payload_and_never_looks_up_arbitrary_files(tm
     assert "504" in text and "756" in text and "变差" in text
     with pytest.raises(ValueError, match="workspace"):
         report(accepted_manifests=records, expected_campaign={**p, "fit_calls": 42})
+
+@pytest.mark.parametrize("problem", ["prior_fold", "backward", "training_leak", "missing_run",
+                                     "missing_candidate", "wrong_result", "bad_count", "unknown_schema"])
+def test_two_equally_corrupt_manifests_do_not_validate_each_other(problem):
+    p, records = example()
+    for r in records.values():
+        first, second = r["fold_row_contracts"]
+        if problem == "prior_fold":
+            first["test_row_ids"], second["test_row_ids"] = second["test_row_ids"], first["test_row_ids"]
+        elif problem == "backward":
+            first["test_row_ids"].reverse()
+        elif problem == "training_leak":
+            first["train_last_row"] = first["test_row_ids"][0]
+        elif problem == "missing_run":
+            del r["campaign_id"]
+        elif problem == "missing_candidate":
+            del r["candidate_id"]
+        elif problem == "wrong_result":
+            p["rounds"][0]["items"][0]["result"]["candidate"] = {"candidate_id": "wrong"}
+        elif problem == "bad_count":
+            first["train_count"] = -1
+        else:
+            r["schema_version"] = "unknown"
+    result = pair(p, records)
+    assert not result["comparable"] and result["relative_mae_improvement"] is None
+    assert not result["fold_deltas"]

@@ -396,9 +396,14 @@ def _targets(manifest, candidate_id, campaign_id):
     """Accept only complete, disjoint, ordered labels. Training windows may differ."""
     if not isinstance(manifest, dict) or manifest.get('execution_conformant') is not True:
         return None
-    if manifest.get('candidate_id', candidate_id) != candidate_id:
+    # Legacy comparison snippets may have no campaign context at all.
+    # A real workspace record must explicitly identify both sides of the binding.
+    if campaign_id and (manifest.get('campaign_id') != campaign_id or manifest.get('candidate_id') != candidate_id):
         return None
-    if campaign_id and manifest.get('campaign_id', campaign_id) != campaign_id:
+    if manifest.get('schema_version') not in (None, 'focused_execution_manifest_v1',
+                                               'focused_execution_manifest_v2', 'focused_execution_manifest_v3'):
+        return None
+    if manifest.get('candidate_id', candidate_id) != candidate_id:
         return None
     spec = manifest.get('split_spec')
     folds = manifest.get('fold_row_contracts')
@@ -410,16 +415,25 @@ def _targets(manifest, candidate_id, campaign_id):
         return None
     if 'test_size' in spec and (type(size) is not int or size <= 0):
         return None
-    targets, seen = [], set()
+    targets, last = [], -1
     for index, fold in enumerate(folds):
         if not isinstance(fold, dict) or type(fold.get('fold_id')) is not int or fold['fold_id'] != index:
             return None
         rows = fold.get('test_row_ids')
         if not isinstance(rows, list) or not rows or (size and len(rows) != size):
             return None
-        if any(type(r) is not int or r < 0 or r in seen for r in rows) or len(set(rows)) != len(rows):
+        for row in rows:
+            if type(row) is not int or row <= last:
+                return None
+            last = row
+        count = fold.get('train_count')
+        if 'train_count' in fold and (type(count) is not int or count <= 0 or count > rows[0]):
             return None
-        seen.update(rows)
+        if 'train_first_row' in fold or 'train_last_row' in fold:
+            first, end = fold.get('train_first_row'), fold.get('train_last_row')
+            if (type(first) is not int or type(end) is not int or not 0 <= first <= end < rows[0]
+                    or count is None or count > end - first + 1):
+                return None
         targets.append((index, rows))
     return targets
 
@@ -544,6 +558,8 @@ def build_candidate_comparison(payload: dict, manifests: dict, candidate_id: str
         score, baseline = _mae(current.get('metrics')), _mae(result.get('metrics'))
         comparable = bool(
             targets and targets == _targets(ref, cid, campaign_id)
+            and current.get('candidate', {}).get('candidate_id') == candidate_id
+            and result.get('candidate', {}).get('candidate_id') == cid
             and score is not None and baseline is not None
             and all(cm.get(k) and cm[k] == ref.get(k) for k in keys)
             and all(isinstance(cm[k], str) and cm[k].strip() for k in keys[:3])

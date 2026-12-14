@@ -292,6 +292,12 @@ class WorkspaceUI:
                   'config': {'default_project': str(self.default_project),
                              'state_path': str(self.state_path), 'tenant': self.tenant_id,
                              'task': FocusedTaskSpec().to_dict(), 'feature_groups': FEATURE_GROUPS, 'no_automatic_paid_calls': True}}
+        examples = Path(__file__).resolve().parent / 'window_example'
+        if (examples / 'simulation.json').is_file() and (examples / 'source.json').is_file():
+            result['config']['window_example'] = {
+                'raw_path': str(examples / 'simulation.json'), 'source_metadata': str(examples / 'source.json'),
+                'project_dir': str(self.state_path.parent / 'window-example-project'),
+            }
         if project_id:
             result['input_choices'] = mission.workspace_input_choices(self.state_path, project_id, tenant_id=self.tenant_id)
         if not campaign_id:

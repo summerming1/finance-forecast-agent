@@ -15,6 +15,12 @@ async function act(action,el){
     sessions:null,data_consent:false,preview:null,scope:S.scope};
    showManual(S.manual);return;
  }
+ case 'manual-example':{
+   const d=S.manual, sample=S.snapshot.config.window_example;
+   if(!d||d.preview||!sample)return;
+   Object.assign(d,sample,{project_id:'',data_consent:false});
+   showManual(d);return;
+ }
  case 'manual-preview':return submitManual(false);
  case 'manual-back':S.manual.preview=null;S.error='';showManual(S.manual);return;
  case 'manual-fold':case 'manual-table':{

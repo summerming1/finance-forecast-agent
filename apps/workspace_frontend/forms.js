@@ -37,13 +37,13 @@ function manualForm(d){
  <fieldset class="window-radios"><legend>本次使用最近多少个合格样本？</legend>
   ${[504,756].map(n=>`<label><input type="radio" data-manual="sessions" name="manual-sessions" value="${n}" ${d.sessions===n?'checked':''}>最近 <b>${n}</b> 个</label>`).join('')}
  </fieldset>
+ ${S.snapshot?.config?.window_example?btn('manual-example','填入本机合成示例','flask','subtle-button'):''}
  ${path('project_dir','本机项目目录','输入项目的绝对路径')}
  ${path('raw_path','冻结的 SPY 日线文件','Yahoo 格式的本机 JSON 路径')}
  ${path('source_metadata','来源说明文件（使用合成数据时必填）','本机元数据 JSON 路径')}
- <details class="simulation-note"><summary>如何准备合成示例？</summary>
- <p>在仓库根目录、已安装开发依赖的环境中运行以下命令，再填入生成的两个文件的绝对路径。请使用空目录名，避免覆盖已有数据。</p>
- <pre class="audit-json">${esc(`python -c "import sys,pathlib,json; sys.path[:0]=['src','tests','scripts']; from test_focused_pr5_delivery import _write_chart; p=pathlib.Path('window-example'); p.mkdir(); _write_chart(p/'simulation.json',1200); (p/'source.json').write_text(json.dumps(dict(provenance_type='simulation_only'))); print(p.resolve())"`)}</pre>
- <p>日线文件用 simulation.json，来源说明用 source.json。合成数据只用于工程验证。</p></details>
+ <details class="simulation-note"><summary>示例与自备数据说明</summary>
+ <p>点击填入示例会替换以上三个路径，使用独立示例项目和 1,200 行模拟数据。你仍需选定窗口、确认来源、预检并提交。自备文件请填写本机路径。</p>
+ </details>
  <label class="check-field"><input type="checkbox" id="manual-data_consent" data-manual="data_consent" ${d.data_consent?'checked':''}>
  <span>我已核对本机文件的来源、使用许可与数据可用时间。合成数据已附来源说明。</span></label>`;
 }

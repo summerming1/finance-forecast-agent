@@ -75,12 +75,12 @@ def identity_heldout(entry, index):
 
 
 def materials(version):
-    plan=prepare_blind()
+    plan=prepare_blind(archived=True)
     heldout=[]
     for index,pair in enumerate(((1,0),(2,1),(5,0),(6,1)),1):
         entry=next(e for e in plan['entries'] if (e['topic'],e['variant'])==pair)
         heldout.append(identity_heldout(entry,index))
-    numeric=prepare_numeric_cases()
+    numeric=prepare_numeric_cases(archived=True)
     jobs=[]
     for arm,entries in [('grouped_semantic',plan['entries']),('heldout_identity',heldout),
                         ('numeric_generalization',numeric)]:

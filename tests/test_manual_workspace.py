@@ -198,3 +198,17 @@ def test_manual_worker_rejects_same_name_replacement_before_any_fit(experiment, 
     current = service.snapshot(created['project_id'], created['campaign_id'])['current']
     assert current['summary']['conclusion_code'] == 'incomplete_research'
     assert current['payload']['fit_calls'] == 0 and current['comparison'] is None
+
+def test_bundled_simulation_cannot_default_to_historical(experiment, tmp_path):
+    service, form = experiment
+    example = service.snapshot()["config"]["window_example"]
+    inputs = {**form, **example}
+    preview = service.preflight(inputs)
+    assert preview["dataset"]["exposure"] == "simulation_only"
+    assert not Path(example["project_dir"]).exists()
+    wrong = tmp_path / "real.json"
+    wrong.write_text('{"provenance_type":"historical_development_only"}')
+    for source in ("", str(wrong)):
+        with pytest.raises(ValueError, match="simulation_only"):
+            service.preflight({**inputs, "source_metadata": source})
+    assert _attempts(service) == (0, 0)

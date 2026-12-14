@@ -173,6 +173,8 @@ def load_spy_price_history(raw_json_path: str | Path, *, source_metadata_path: s
     if expected_input_hashes is not None and metadata_digest != expected_input_hashes['source_metadata_sha256']:
         raise ValueError("manual input metadata differs from the confirmed snapshot")
     provenance = source.get("provenance_type", "historical_development_only")
+    if meta.get("simulation_only") is True and provenance != "simulation_only":
+        raise ValueError("合成示例需要配套的 simulation_only 来源说明。请重新载入示例。")
     if provenance not in {"historical_development_only", "simulation_only"}:
         raise ValueError("price source cannot declare sealed or unsupported provenance")
     return history, {"raw_sha256": raw_digest, "data_revision": raw_digest, "provenance_type": provenance,
@@ -331,6 +333,8 @@ def build_spy_daily_research_frame(
     raw = path.read_bytes()
     payload = json.loads(raw.decode("utf-8"))
     frame, yahoo_meta = _extract_yahoo_chart(payload)
+    if yahoo_meta.get("simulation_only") is True:
+        raise ValueError("该合成示例仅用于带来源说明的价格研究，请使用人工单步实验。")
     frame = frame.sort_values("timestamp").reset_index(drop=True)
     _validate_daily_frame(frame)
     _validate_xnys_session_completeness(frame)

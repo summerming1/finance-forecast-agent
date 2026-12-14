@@ -103,6 +103,12 @@ def test_manual_research_approved_input_to_verified_report(tmp_path):
             try:
                 expect(frame.locator(".brand-name")).to_be_visible(timeout=30000)
                 act("manual-open")
+                act("manual-example")
+                expect(frame.locator("#manual-data_consent")).not_to_be_checked()
+                frame.locator('[name="manual-sessions"][value="504"]').check()
+                frame.locator("#manual-data_consent").check()
+                act("manual-preview")
+                expect(frame.locator('[data-testid="manual-confirmation"]')).to_contain_text("合成示例", timeout=30000)
                 act("close-modal")
                 ids = []
                 for window in (504, 756):

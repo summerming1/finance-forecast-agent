@@ -10,17 +10,16 @@
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev,ui,byo,benchmark]"
 $env:PYTHONPATH="src;scripts;apps"
-.\.venv\Scripts\python.exe -c "import sys,pathlib,json; sys.path[:0]=['src','tests','scripts']; from test_focused_pr5_delivery import _write_chart; p=pathlib.Path('window-example'); p.mkdir(); _write_chart(p/'simulation.json',1200); (p/'source.json').write_text(json.dumps(dict(provenance_type='simulation_only'))); print(p.resolve())"
 $env:FFA_WORKSPACE_STATE_DB="$PWD\window-example\workspace.sqlite3"
 $env:FFA_WORKSPACE_PROJECT_DIR="$PWD\window-example\project"
 .\.venv\Scripts\python.exe -m streamlit run apps/streamlit_app.py --server.address 127.0.0.1 --browser.gatherUsageStats false
 ```
 
-macOS 或 Linux 使用 `.venv/bin/python`，用 `export PYTHONPATH=src:scripts:apps`，两个目录环境变量用 `export NAME="$PWD/window-example/..."`。样例生成命令创建独立目录，已有时直接复用两份文件，无需覆盖。将本地项目和状态库放在同一稳定源码版本下，切换源码前等待任务完成。原实验的恢复合同会拒绝不同的实现身份。不要提交数据、日志、下载包或账户配置。
+macOS 或 Linux 使用 `.venv/bin/python`，用 `export PYTHONPATH=src:scripts:apps`，两个目录环境变量用 `export NAME="$PWD/window-example/..."`。合成样例已随仓库提供，保存在 apps/window_example，数据以 simulation_only 明确标记。将本地项目和状态库放在同一稳定源码版本下，切换源码前等待任务完成。原实验的恢复合同会拒绝不同的实现身份。不要提交数据、日志、下载包或账户配置。
 
 ## 五分钟试用
 
-1. 打开浏览器中的「研究库」，选择「人工单步实验」。填写上一步的项目路径与本地 `simulation.json`、`source.json` 两个绝对路径。选择 504，确认来源，再打开预览。也可以取消，此时拟合次数为 0。
+1. 打开浏览器中的「研究库」，选择「人工单步实验」。点击「填入本机合成示例」带入独立示例项目和本机文件。使用自备数据时填写自己的路径。选择 504，确认来源，再打开预览。也可以取消，此时拟合次数为 0。
 2. 观察四折的合格行数与实际选用数，核实同一 Ridge、α=1、seed 42、滞后收益特征、4 × 63 个测试样本。预览后更改为 756 必须重新核对。确认才开始。不能选多个动作，也不能附加模型、特征或额外预算。
 3. 观察「逐折 MAE」。点击柱组或用 Tab 与 Enter 选第三折，再切换数据表。误差越低越好。整体相对改善等于（起点误差减本次误差）除以起点误差，起点为零时比例未知。逐折差值则为本次减参照，正值表示变差。某折未保存指标时留空。
 4. 在同一项目用「新建实验」再跑另一个窗口。实验记录只能打开已有批次。每一项相对自己批次的起点，跨批次没有自动合并排名。点击「查看判断依据」区分配置父版本、评分参照与冻结的开发筛选参照。最小 MAE、已完成、通过主筛选与独立确认分别记录。
@@ -55,4 +54,4 @@ out=$(mktemp -d "$PWD/.pytest_tmp/check.XXXXXXXX")
 python -m pytest -q --basetemp="$out/run" tests/test_manual_window.py tests/test_manual_workspace.py tests/test_verified_comparisons.py
 ```
 
-干净克隆不包含部分历史验证所需的原件，例如多任务基准报告、MTGNN 的审阅卡、DLinear 的论文原件、ETSformer、FiLM 与 FEDformer 对应版本的源码。缺少原件时保留失败记录。复核历史输入的规范摘要时请使用原始环境和封存材料，不要用当前结果更新期望哈希或更改旧验证记录。
+复查多任务历史报告、MTGNN、DLinear、三个外部源码补丁和合成输入时，请先按[历史回放说明](REPLAY_CHECKS.md)准备并校验资料。普通工作区不需要这一步。
