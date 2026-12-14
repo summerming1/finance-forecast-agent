@@ -13,6 +13,8 @@ from finance_forecast_agent.research_state import empty_state
 
 
 def test_guidance_is_visible_in_actual_native_message_and_frozen_old_message_is_preserved(monkeypatch):
+    # The captured wire uses the registered endpoint. Never inherit a machine default.
+    monkeypatch.setenv('LLM_PROVIDER', 'bailian')
     source, _, _ = linked_example()
     source['evidence_research']['state'] = empty_state()
     old = grouped.prepare_linked_prompt(source, guidance_version=1)

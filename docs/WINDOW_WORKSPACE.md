@@ -42,3 +42,17 @@ macOS 或 Linux 使用 `.venv/bin/python`，用 `export PYTHONPATH=src:scripts:a
 ## 后续隔离
 
 优先检验用户能否复现实验，再考虑只读导入自有预测、离线顾问对照。后续每个新变量都要独立验证来源、预算、反证和停止条件。任何真实模型、独立验证、行情许可或产品默认值的变化均需要各自的证据。现有研究路线与正式验收状态保持。
+
+## 历史回归如何复核
+
+原仓库有些离线回归会从临时目录启动 Python 子进程，或在测试临时目录中读 Git 提交身份。请使用已安装的项目或把 src、scripts、apps 的绝对路径加入 PYTHONPATH。测试临时目录可以用仓库内新建的空子目录，DVC 测试需要可用的 dvc 命令。下面为 Linux 示范，路径保持在临时目录内。不要把已有资料目录传给 pytest 的 --basetemp。
+
+```bash
+export PYTHONPATH="$PWD/src:$PWD/scripts:$PWD/apps"
+export DVC_NO_ANALYTICS=true OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+mkdir -p .pytest_tmp
+out=$(mktemp -d "$PWD/.pytest_tmp/check.XXXXXXXX")
+python -m pytest -q --basetemp="$out/run" tests/test_manual_window.py tests/test_manual_workspace.py tests/test_verified_comparisons.py
+```
+
+干净克隆不包含部分历史验证所需的原件，例如多任务基准报告、MTGNN 的审阅卡、DLinear 的论文原件、ETSformer、FiLM 与 FEDformer 对应版本的源码。缺少原件时保留失败记录。复核历史输入的规范摘要时请使用原始环境和封存材料，不要用当前结果更新期望哈希或更改旧验证记录。

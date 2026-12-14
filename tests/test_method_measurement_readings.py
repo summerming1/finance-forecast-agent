@@ -76,9 +76,13 @@ def test_new_observed_loss_map_is_bound_to_original_and_version():
     original = verify_prompt(prepare_delta_prompt(source))
     contract = original['compact_decision_contract']
     assert contract['measurement_reading_version'] == 1
-    assert contract['numeric_facts']['shown_loss'] == {'F2:0': 'OF'}
+    # Handles are assigned by digest order, which can change across numeric runtimes.
+    facts = source['evidence_research']['evidence']
+    training, = [key for key, ref in contract['bindings']['facts'].items() if facts[ref]['kind'] == 'training']
+    loss_key = f'{training}:0'
+    assert contract['numeric_facts']['shown_loss'] == {loss_key: 'OF'}
     corrupt = deepcopy(contract)
-    corrupt['numeric_facts']['shown_loss']['F2:0'] += 'G'
+    corrupt['numeric_facts']['shown_loss'][loss_key] += 'G'
     with pytest.raises(ValueError, match='visible loss coverage'):
         verify_method_facts(original, corrupt)
     corrupt['measurement_reading_version'] = True
