@@ -106,7 +106,7 @@ def semantic_challenges(root, jobs, guard, proxy, semantic):
         if case != job['case_id'] or any(call['case'] == case for call in guard.calls):
             raise PermissionError('semantic case must have a unique unsent identity')
         guard.label = case
-        row = {'case_id': case, 'arm': job['arm'], 'status': 'failed_or_invalid'}
+        row = {'case_id': case, 'arm': job['arm'], 'status': 'failed_or_invalid', 'strict_evaluation': 'NOT_RUN'}
         previous_fixture = recorder.last_fixture_path
         try:
             recorder.complete_json(prompt_payload=job['payload'], schema_name='core_evidence_semantics')
@@ -121,11 +121,19 @@ def semantic_challenges(root, jobs, guard, proxy, semantic):
                 'delivery': row['delivery'], 'finish_reason': call.get('finish_reason'),
                 'raw_path': call.get('raw_path'), 'raw_envelope_sha256': call.get('raw_envelope_sha256')})
         if content is not None and 'error' not in row:
+            # Recording, strict validation and persisting the review can all fail.
+            # Only a validation rejection is evidence against the original answer.
+            row['strict_evaluation'] = 'UNKNOWN'
             try:
-                review = evaluate_response(content, job)
+                try:
+                    review = evaluate_response(content, job)
+                except ValueError:
+                    row['strict_evaluation'] = 'REJECTED'
+                    raise
                 atomic_json(root/(case+'.review.json'), review)
-                row.update(status='strictly_valid_REQUIRES_SEMANTIC_REVIEW', validation=review['validation'])
-            except Exception as exc:  # noqa: BLE001 -- retain original strict rejection
+                row.update(status='strictly_valid_REQUIRES_SEMANTIC_REVIEW', validation=review['validation'],
+                           strict_evaluation='ACCEPTED')
+            except Exception as exc:  # noqa: BLE001 -- retain the original failure without retry
                 row.update(error_type=type(exc).__name__, error=str(exc)[:1600])
         row['upstream_http_numbers'] = [call['number'] for call in calls]
         if not calls:
@@ -271,34 +279,161 @@ def preregister(root, *, counter=False, loop_version=None):
     return rubric
 
 
-def pair_delivery(jobs, rows, calls):
-    """Separate transport, complete text and compiler acceptance for each registered member."""
-    members = {}
-    originals = {}
-    for job in jobs:
-        key = job['key']
-        row = next((item for item in rows if item['case_id'] == key), {})
-        numbers = row.get('upstream_http_numbers', [])
-        call = next((item for item in calls if numbers and item['number'] == numbers[-1]
-                     and item['case'] == key), {})
-        strict = row.get('status') == 'strictly_valid_REQUIRES_SEMANTIC_REVIEW'
-        received = call.get('state') == 'response_received' and call.get('http_status') == 200
-        text = received and (row.get('delivery') == 'model_text_received' or strict)
-        finish = call.get('finish_reason')
-        complete = text and (finish == 'stop' or (finish is None and strict))
-        if complete:
-            originals[key] = {k: call[k] for k in ('provider', 'model', 'base_url', 'actual_generation')}
-        members[key] = {'delivery': row.get('delivery', 'model_text_received' if text else 'not_sent'),
-                        'attempts': list(numbers), 'finish_reason': finish, 'complete': complete,
-                        'strict': strict, 'first_error': row.get('error'), 'raw_sha256': call.get('raw_envelope_sha256')}
-    configs = list(originals.values())
-    comparable = len(members) == len(configs) == 2 and configs[0] == configs[1]
-    accepted = sum(item['strict'] for item in members.values())
-    return {'report_version': 2, 'actual_originals': originals, 'comparable_originals': comparable,
-            'members': members, 'strict_accepted': accepted, 'registered': len(jobs),
-            'assessment': ('INCOMPLETE_OR_UNMATCHED' if not comparable else
-                           'REQUIRES_RAW_SEMANTIC_REVIEW' if accepted == 2 else 'COMPARABLE_STRICT_REJECTION')}
+def _pair_response_format(value):
+    """Recognize the two native wire formats, without filling any missing settings."""
+    if value == {'type': 'json_object'}:
+        return True
+    if not isinstance(value, dict) or set(value) != {'type', 'json_schema'} or value['type'] != 'json_schema':
+        return False
+    native = value['json_schema']
+    if (not isinstance(native, dict) or set(native) != {'name', 'strict', 'schema'}
+            or native['name'] != 'research_decision' or native['strict'] is not True):
+        return False
+    schema = native['schema']
+    if (not isinstance(schema, dict) or schema.get('type') != 'object'
+            or schema.get('additionalProperties') is not False or not isinstance(schema.get('properties'), dict)
+            or not schema['properties'] or not isinstance(schema.get('required'), list)):
+        return False
+    from jsonschema import Draft202012Validator, SchemaError
+    try:
+        json.dumps(schema, allow_nan=False)
+        Draft202012Validator.check_schema(schema)
+    except (ValueError, TypeError, SchemaError, RecursionError):
+        return False
+    return set(schema['required']) == set(schema['properties'])
 
+
+def _pair_config(call):
+    """Validate actual ledger evidence separately from text/finish and strict evaluation."""
+    fields = ('provider', 'model', 'base_url')
+    if not all(isinstance(call.get(key), str) and call[key].strip() for key in fields):
+        return None
+    options = call.get('actual_generation')
+    if not isinstance(options, dict) or set(options) - {
+            'max_tokens', 'temperature', 'enable_thinking', 'stream', 'response_format'}:
+        return None
+    temperature = options.get('temperature')
+    if (type(options.get('max_tokens')) is not int or options['max_tokens'] != decision.FIXED['output_token_max']
+            or type(temperature) not in (int, float) or not 0 <= temperature < 2
+            or options.get('enable_thinking') is not False
+            or ('stream' in options and options['stream'] is not False)
+            or not _pair_response_format(options.get('response_format'))):
+        return None
+    registered = generation_policy().get(call['model'])
+    if registered and temperature != registered['temperature']:
+        return None
+    return {key: call[key] for key in (*fields, 'actual_generation')}
+
+
+def _pair_attempt(key, row, calls):
+    """A final receipt is usable only for its complete, unambiguous attempt history."""
+    numbers = row.get('upstream_http_numbers')
+    if not isinstance(numbers, list) or any(type(n) is not int or not 1 <= n <= len(calls) for n in numbers):
+        return {}, 'missing_or_invalid_attempt_numbers'
+    known = [c for c in calls if isinstance(c, dict) and c.get('case') == key]
+    if (numbers != sorted(set(numbers)) or any(type(c.get('number')) is not int for c in known)
+            or [c['number'] for c in known] != numbers):
+        return {}, 'attempt_sequence_conflict'
+    for number in numbers:
+        if sum(1 for c in calls if isinstance(c, dict) and c.get('number') == number) != 1:
+            return {}, 'ambiguous_attempt_number'
+    if 'upstream_attempts' in row:
+        attempts = row['upstream_attempts']
+        if not isinstance(attempts, list) or len(attempts) != len(known):
+            return {}, 'attempt_receipt_conflict'
+        for receipt, call in zip(attempts, known, strict=True):
+            if (not isinstance(receipt, dict) or type(receipt.get('number')) is not int
+                    or any(receipt[k] != call.get(k) for k in ('number', 'model', 'finish_reason', 'raw_envelope_sha256')
+                           if k in receipt)):
+                return {}, 'attempt_receipt_conflict'
+        if attempts and attempts[-1].get('delivery') != row.get('delivery'):
+            return {}, 'delivery_conflict'
+    if not known:
+        return {}, 'not_sent' if row.get('delivery') == 'not_sent' else 'missing_attempt'
+    return known[-1], None
+
+
+def _pair_member(row, call, issue):
+    status = row.get('status')
+    evaluation = row.get('strict_evaluation')
+    if status == 'strictly_valid_REQUIRES_SEMANTIC_REVIEW' and evaluation in (None, 'ACCEPTED'):
+        strict = 'ACCEPTED'
+    elif status == 'failed_or_invalid' and evaluation == 'REJECTED':
+        strict = 'REJECTED'
+    elif status == 'NOT_RUN' or evaluation == 'NOT_RUN':
+        strict = 'NOT_RUN'
+    else:
+        strict = 'UNKNOWN'
+    validation = row.get('validation')
+    structure = validation.get('status') if isinstance(validation, dict) else None
+    delivery = row.get('delivery') or 'delivery_unknown'
+    finish = call.get('finish_reason')
+    received = (call.get('state') == 'response_received' and type(call.get('http_status')) is int
+                and call['http_status'] == 200 and delivery == 'model_text_received')
+    complete = received and finish == 'stop'
+    completion = ('COMPLETE' if complete else 'TRUNCATED' if received and finish == 'length' else
+                  'NOT_SENT' if issue == 'not_sent' else 'INCOMPLETE' if received and finish else 'UNKNOWN')
+    config = _pair_config(call)
+    issues = [issue] if issue else []
+    if not complete:
+        issues.append('incomplete_original')
+    if config is None:
+        issues.append('unverified_configuration')
+    numbers = row.get('upstream_http_numbers')
+    return {'delivery': delivery, 'transport': call.get('state'), 'http_status': call.get('http_status'),
+            'attempts': list(numbers) if isinstance(numbers, list) else [], 'finish_reason': finish,
+            'complete': complete, 'completion': completion, 'issues': issues,
+            'strict': strict == 'ACCEPTED', 'strict_evaluation': strict,
+            'configuration': 'VERIFIED' if config else 'UNKNOWN',
+            'structure': structure if structure == 'STRUCTURALLY_VALID_NOT_SEMANTIC_PASS' else 'UNKNOWN',
+            'first_error': row.get('error'), 'raw_sha256': call.get('raw_envelope_sha256')}, config
+
+
+def pair_delivery(jobs, rows, calls):
+    """Report only the two registered originals. A transport match never proves scientific validity."""
+    members, originals, configs, issues = {}, {}, [], []
+    keys = [job.get('key') if isinstance(job, dict) else None for job in jobs]
+    if len(keys) != 2:
+        issues.append('expected_two_members')
+    for job, key in zip(jobs, keys, strict=True):
+        if not isinstance(key, str) or not key.strip() or job.get('case_id', key) != key or keys.count(key) != 1:
+            issues.append('invalid_or_duplicate_member')
+            continue
+        matches = [r for r in rows if isinstance(r, dict) and r.get('case_id') == key]
+        if len(matches) == 1:
+            row = matches[0]
+            call, issue = _pair_attempt(key, row, calls)
+        else:
+            row, call, issue = {}, {}, 'duplicate_row' if matches else 'missing_row'
+        member, config = _pair_member(row, call, issue)
+        members[key] = member
+        issues.extend(f'{key}:{reason}' for reason in member['issues'])
+        if config:
+            configs.append(config)
+            if member['complete']:
+                originals[key] = config
+    configuration = 'UNKNOWN'
+    if len(keys) == len(configs) == 2:
+        left, right = (config['actual_generation'] for config in configs)
+        if configs[0] == configs[1]:
+            configuration = 'MATCH'
+        # An omitted stream option is not evidence of its value. A difference
+        # in another explicitly recorded setting is still a known mismatch.
+        elif (any(configs[0][k] != configs[1][k] for k in ('provider', 'model', 'base_url'))
+              or any(left[k] != right[k] for k in left.keys() & right.keys())):
+            configuration = 'MISMATCH'
+    if configuration != 'MATCH':
+        issues.append('configuration_' + configuration.lower())
+    comparable = not issues and len(members) == len(originals) == 2
+    accepted = sum(item['strict'] for item in members.values())
+    rejected = any(item['strict_evaluation'] == 'REJECTED' for item in members.values())
+    return {'report_version': 3, 'actual_originals': originals, 'comparable_originals': comparable,
+            'members': members, 'strict_accepted': accepted, 'registered': len(jobs),
+            'issues': issues, 'configuration': configuration,
+            'scientific_review': 'NOT_RUN', 'joint_acceptance': 'NOT_RUN',
+            'assessment': ('INCOMPLETE_OR_UNMATCHED' if not comparable else
+                           'REQUIRES_RAW_SEMANTIC_REVIEW' if accepted == 2 else
+                           'COMPARABLE_STRICT_REJECTION' if rejected else 'COMPARABLE_STRICT_UNRESOLVED')}
 
 
 def validate_engineering_gates(proof, base, source, *, loop=False):

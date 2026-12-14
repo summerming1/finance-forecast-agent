@@ -13,6 +13,7 @@ from finance_forecast_agent.llm_adapters import OpenAIJsonClient, _parse_json_ob
 
 
 def test_actual_native_message_lists_root_keys_both_hypothesis_forms_and_budget_sources(monkeypatch):
+    monkeypatch.setenv('LLM_PROVIDER', 'bailian')
     source, packet, _ = linked_example()
     old = grouped.prepare_linked_prompt(source, authoring_form=False)
     assert grouped.prepare_linked_prompt(old) == old

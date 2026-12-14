@@ -15,12 +15,19 @@ from finance_forecast_agent.research_state import reduce_update
 def pivot():
     source, previous, raw = linked_example()
     packet = grouped.prepare_direct_basis_prompt(source)
+    # Handles are assigned in digest order. The synthetic floating-point
+    # results need not hash in the same order on every platform.
+    facts = source['evidence_research']['evidence']
+    bindings = grouped.verify_prompt(packet)['compact_decision_contract']['bindings']['facts']
+    by_kind = {facts[ref]['kind']: handle for handle, ref in bindings.items()}
+    assert set(by_kind) == {'diagnostic_query', 'training'} and len(bindings) == 2
+    assert raw['assessments'][0]['fact'] == by_kind['diagnostic_query']
     # The frozen training fact is an actual ablation comparison in this
     # synthetic case. The correlation fact alone cannot explain its effect.
     raw['assessments'] = [
         {**raw['assessments'][0], 'assessment': 'not_distinguished',
          'finding': '两项特征高度相关；该测量未比较消融前后的预测误差。'},
-        {**raw['assessments'][0], 'fact': 'F2', 'assessment': 'weakened',
+        {**raw['assessments'][0], 'fact': by_kind['training'], 'assessment': 'weakened',
          'finding': '消融在同一控制下将开发MAE从0.020提高到0.021，与原预期相反。',
          'open_question': '不同窗口是否有条件差异？本次消融未测量机制。'}]
     raw['choice_reason'] = '原消融未达到预期。保留这个反证，另用共同开发目标比较窗口。'
@@ -67,12 +74,12 @@ def test_incomplete_or_wrong_claims_still_fail_atomically(fault):
     action = raw['actions'][0]
     row = raw['assessments'][-1]
     if fault == 'old_only':
-        action['fact_dependencies'] = ['F2']
+        action['fact_dependencies'] = [row['fact']]
     elif fault == 'different_h_on_second_action':
         second = deepcopy(action)
-        second.update(tests=['H2'], fact_dependencies=['F2'])
+        second.update(tests=['H2'], fact_dependencies=[row['fact']])
         action['tests'] = ['H1']
-        action['fact_dependencies'] = ['F2']
+        action['fact_dependencies'] = [row['fact']]
         raw['assessments'].append({**row, 'hypothesis': '@h1'})
         raw['actions'].append(second)
     elif fault == 'revised_only':
@@ -111,7 +118,8 @@ def test_prior_exact_evaluated_relation_can_be_used_without_another_authored_ass
         new_packet = grouped.prepare_direct_basis_prompt(source)
         raw.update(assessments=[], hypothesis_updates=[])
         action = raw['actions'][0]
-        action.update(tests=['H1'], fact_dependencies=['F2'])
+        training = terminal['assessments'][-1]['fact']
+        action.update(tests=['H1'], fact_dependencies=[training])
         if disposition == 'deferred':
             with pytest.raises(ValueError, match='assessment or explicit deferral'):
                 grouped.expand_decision(raw, new_packet)
@@ -121,7 +129,7 @@ def test_prior_exact_evaluated_relation_can_be_used_without_another_authored_ass
         else:
             advice, binding = grouped.expand_decision(raw, new_packet)
             assert advice['research_update']['evidence_assessments'] == []
-            assert binding['action_dependencies'] == [[binding['binding_map']['facts']['F2']]]
+            assert binding['action_dependencies'] == [[binding['binding_map']['facts'][training]]]
 
 
 def test_old_and_new_schema_and_frozen_provenance_are_not_interchangeable():

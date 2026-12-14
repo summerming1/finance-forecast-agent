@@ -68,9 +68,15 @@ def test_pair_needs_two_valid_originals_with_equal_actual_upstream_config():
     calls = [{'number': n, 'case': k, 'state': 'response_received', 'http_status': 200,
               'model': 'm', 'provider': 'bailian', 'base_url': 'url',
               'actual_generation': {'temperature': 0}} for n, k in enumerate(('a', 'b'), 1)]
+    assert not pair_delivery(jobs, rows, calls)['comparable_originals']  # Historical fixture lacks delivery evidence.
+    for row, call in zip(rows, calls, strict=True):
+        row['delivery'] = 'model_text_received'
+        call['finish_reason'] = 'stop'
+        call['actual_generation'].update(max_tokens=4096, enable_thinking=False, response_format={'type': 'json_object'})
     assert pair_delivery(jobs, rows, calls)['comparable_originals']
-    calls[1]['actual_generation'] = {'temperature': 1}
+    calls[1]['actual_generation']['temperature'] = 1
     assert not pair_delivery(jobs, rows, calls)['comparable_originals']
+    calls[1]['actual_generation']['temperature'] = 0
     assert not pair_delivery(jobs, rows[:1], calls)['comparable_originals']
 
 

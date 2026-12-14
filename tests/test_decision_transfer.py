@@ -80,10 +80,20 @@ def test_pair_reports_original_received_separately_from_compile_and_truncation()
     rows = [{'case_id': k, 'delivery': 'model_text_received', 'upstream_http_numbers': [i],
              'status': 'strictly_valid_REQUIRES_SEMANTIC_REVIEW' if i == 1 else 'failed_or_invalid'}
             for i, k in enumerate(('a', 'b'), 1)]
+    rows[1]['strict_evaluation'] = 'REJECTED'
     calls = [{'case': k, 'number': i, 'state': 'response_received', 'http_status': 200, 'model': 'm', 'provider': 'p',
               'base_url': 'u', 'actual_generation': {}, 'finish_reason': 'stop'} for i, k in enumerate(('a', 'b'), 1)]
+    incomplete = pair_delivery(jobs, rows, calls)
+    assert not incomplete['comparable_originals']
+    assert incomplete['configuration'] == 'UNKNOWN'
+    assert all(m['complete'] for m in incomplete['members'].values())
+    for call in calls:
+        call['actual_generation'] = {'max_tokens': 4096, 'temperature': 0, 'enable_thinking': False,
+                                     'response_format': {'type': 'json_object'}}
     report = pair_delivery(jobs, rows, calls)
     assert report['comparable_originals'] and report['strict_accepted'] == 1
     assert report['assessment'] == 'COMPARABLE_STRICT_REJECTION'
     calls[-1]['finish_reason'] = 'length'
-    assert not pair_delivery(jobs, rows, calls)['comparable_originals']
+    truncated = pair_delivery(jobs, rows, calls)
+    assert not truncated['comparable_originals']
+    assert truncated['members']['b']['completion'] == 'TRUNCATED'

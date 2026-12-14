@@ -1094,6 +1094,19 @@ def _expand_inline_assessments(raw, prompt):
                 refs[index] = basis
 
 
+def _comparison_sources(actions, declared_slots):
+    """Keep raw positions for the validated v12 slots. Only the working copy is sorted."""
+    sources = {}
+    for index, action in enumerate(actions):
+        slot, = action['reason']  # Public v12 schema requires exactly one legal slot.
+        if slot in sources or slot not in declared_slots:
+            raise ValueError(f'actions[{index}]: duplicate or unknown action slot')
+        sources[slot] = (index, action)
+    if sorted(sources) != declared_slots:
+        raise ValueError('comparison action slots differ from the resolved plan')
+    return sources
+
+
 def expand_decision(response, prompt, *, accepted_context=None, _producer_order=False):
     from jsonschema import Draft202012Validator
     original = verify_prompt(prompt); c = original['compact_decision_contract']; b = c['bindings']
@@ -1138,6 +1151,7 @@ def expand_decision(response, prompt, *, accepted_context=None, _producer_order=
             [issue])
     raw = deepcopy(response)
     intent_bindings = None
+    comparison_sources = None
     if c.get('authoring_form_version') in (5, 6, 7, 8, 9, 10, 11, 12):
         from .decision_intent import translate_intent
         if c['authoring_form_version'] in (6, 7, 8, 9, 10, 11, 12):
@@ -1160,6 +1174,8 @@ def expand_decision(response, prompt, *, accepted_context=None, _producer_order=
                     resolve(raw, c)
                 resolve_summary(raw, original)
             declared_slots = resolve_slots(raw)
+            if c.get('comparison_profile'):
+                comparison_sources = _comparison_sources(response['actions'], declared_slots)
         intent_bindings = translate_intent(raw, original)
         if c["authoring_form_version"] in (6, 7, 8, 9, 10, 11, 12):
             for slot, item in zip(declared_slots, intent_bindings, strict=True):
@@ -1266,7 +1282,10 @@ def expand_decision(response, prompt, *, accepted_context=None, _producer_order=
             raise ValueError(str(exc)) from exc
         fact = next(handle for handle, real in c['bindings']['facts'].items() if real == exc.fact)
         slot = declared_slots[exc.ordinal]
-        if c['authoring_form_version'] == 12:
+        if comparison_sources is not None:
+            _, chosen = comparison_sources[slot]
+            tested = chosen['tests']
+        elif c['authoring_form_version'] == 12:
             chosen = next(item for item in response['actions'] if slot in item['reason'])
             tested = chosen['tests']
         else:
@@ -1346,9 +1365,15 @@ def expand_decision(response, prompt, *, accepted_context=None, _producer_order=
         binding['field_provenance']['decision_relations'] = 'authored motivation and directly tested claims have distinct identities'
     if c.get('comparison_profile'):
         from .focused_diagnostics import author_design_budget
-        binding['design_budgets'] = [
-            author_design_budget(row['research_design'], response['actions'][i]) if 'research_design' in row else None
-            for i, row in enumerate(canonical['hypotheses'])]
+        if comparison_sources is None or intent_bindings is None:
+            raise ValueError('comparison requires resolved action slots')
+        budgets = []
+        for slot, intent, row in zip(declared_slots, intent_bindings, canonical['hypotheses'], strict=True):
+            index, authored = comparison_sources[slot]
+            if intent['slot'] != slot or ('research_design' in row) != ('test' in authored):
+                raise ValueError(f'actions[{index}].reason.{slot}: training design origin mismatch')
+            budgets.append(author_design_budget(row['research_design'], authored) if 'research_design' in row else None)
+        binding['design_budgets'] = budgets
         binding['comparison_profile'] = c['comparison_profile']
     return canonical, binding
 

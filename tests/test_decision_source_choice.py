@@ -47,9 +47,11 @@ def test_domain_source_is_authored_and_fact_dependencies_do_not_choose_experimen
 def test_selected_experiments_supply_all_linked_facts_but_never_supply_the_judgment():
     packet, raw, _, _ = synthetic()
     contract = grouped.verify_prompt(packet)['compact_decision_contract']
-    assert contract['experiment_fact_links'] == {'E1': [], 'E2': ['F1'], 'E3': []}
+    diagnostic, training = [row['fact'] for row in raw['assessments']]
+    assert {diagnostic, training} == {'F1', 'F2'}
+    assert contract['experiment_fact_links'] == {'E1': [], 'E2': [diagnostic], 'E3': []}
     raw['actions'][0]['test']['basis_source'] = ['E1','E2']
-    raw['actions'][0]['fact_dependencies'] = ['F2']
+    raw['actions'][0]['fact_dependencies'] = [training]
     with pytest.raises(ValueError,match='assessment or explicit deferral'):
         grouped.expand_decision(raw,packet)
     for judgment in raw['assessments'][:]:
@@ -60,7 +62,7 @@ def test_selected_experiments_supply_all_linked_facts_but_never_supply_the_judgm
     assert raw == before
     assert canonical['hypotheses'][0]['research_design']['basis'] == 'visible_evidence'
     assert canonical['hypotheses'][0]['evidence_refs'] == [contract['bindings']['evidence'][s] for s in ('E1','E2')]
-    assert receipt['action_dependencies'] == [[contract['bindings']['facts'][f] for f in ('F2','F1')]]
+    assert receipt['action_dependencies'] == [[contract['bindings']['facts'][f] for f in (training, diagnostic)]]
 
 
 def test_multi_fact_experiment_and_overlap_do_not_double_charge_a_relation_or_guess_a_source():
@@ -79,14 +81,15 @@ def test_multi_fact_experiment_and_overlap_do_not_double_charge_a_relation_or_gu
 def test_only_one_terminal_reason_can_be_explicitly_reused_with_original_facts_and_length(terminal):
     packet, raw, _, _ = synthetic()
     why = '观测已受理。剩余实验不能区分现有解释，保留反证和未决问题。'
+    training = raw['assessments'][-1]['fact']
     raw.update(hypothesis_updates=[],choice_reason={'from_action':'A1'},actions=[
-        {'action':terminal,'reason':why,'tests':['H1'],'fact_dependencies':['F2']}])
+        {'action':terminal,'reason':why,'tests':['H1'],'fact_dependencies':[training]}])
     schemas_agree(raw,packet,True)
     before = deepcopy(raw)
     advice,receipt = grouped.expand_decision(raw,packet)
     assert raw == before and advice['research_update']['choice_reason'] == why
     assert receipt['field_provenance']['choice_reason'] == 'actions[0].reason'
-    assert receipt['action_dependencies'] == [[receipt['binding_map']['facts']['F2']]]
+    assert receipt['action_dependencies'] == [[receipt['binding_map']['facts'][training]]]
     plain = deepcopy(raw)
     plain['choice_reason'] = why
     assert grouped.expand_decision(plain,packet)[0]['research_update']['choice_reason'] == why
