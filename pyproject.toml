@@ -29,7 +29,7 @@ native = ["einops", "opt-einsum", "patool", "PyWavelets", "pytorch-wavelets", "r
 all = ["pytest", "ruff", "streamlit>=1.64,<2", "optuna>=4.8,<5", "mlflow", "dvc", "yfinance", "pandas-datareader", "pypdf", "pyarrow", "einops", "opt-einsum", "patool", "PyWavelets", "pytorch-wavelets", "reformer-pytorch", "scipy", "tensorboard"]
 
 [tool.pytest.ini_options]
-pythonpath = ["src"]
+pythonpath = ["src", "scripts", "apps"]
 testpaths = ["tests"]
 
 [tool.ruff]

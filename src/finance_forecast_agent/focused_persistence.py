@@ -40,6 +40,58 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def manual_input_hashes(raw_spy_json, source_metadata):
+    """Only the server computes this binding. Omitted metadata is bound as absent."""
+    from .focused_feature_program import feature_capability
+
+    def bounded_digest(path, limit):
+        with Path(path).open('rb') as handle:
+            data = handle.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError('manual input exceeds the supported file size')
+        return hashlib.sha256(data).hexdigest()
+
+    cap = feature_capability()
+    return {'raw_sha256': bounded_digest(raw_spy_json, cap['max_compute_bytes']),
+            'source_metadata_sha256': bounded_digest(source_metadata, cap['max_json_bytes']) if source_metadata else None}
+
+
+def manual_request(options, *, advisor_mode, budget=None):
+    """Resolve the single controller contract. Do not silently discard conflicting inputs."""
+    from .focused_research import manual_window_options
+    profile = manual_window_options(options['manual_experiment'])
+    expected_budget = profile.pop('budget')
+    if advisor_mode != profile.pop('advisor_mode') or profile.pop('use_memory_prior') is not False:
+        raise ValueError('manual experiment requires the local deterministic channel without memory')
+    if budget is not None and budget != expected_budget:
+        raise ValueError('manual experiment has a fixed one-step budget')
+    profile['context_mode'] = 'compact_v1'
+    if any(key not in profile or canonical_json(value) != canonical_json(profile[key])
+           for key, value in options.items()):
+        raise ValueError('manual experiment cannot override the fixed profile')
+    return profile, expected_budget
+
+
+def _validate_frozen_options(options):
+    allowed = {"input_contract", "starting_baseline", "entry_mode", "change_scope", "allowed_feature_groups",
+               "research_notes", "reviewed_evidence", "replay_call_ids", "literature_review_ids",
+               "literature_project", "context_mode", "continuation_from", "feature_strategy",
+               "diagnostic_mode", "research_protocol_id", "evidence_send_authorization", "advisor_wire_version",
+               "manual_experiment", "manual_input_hashes"}
+    if not isinstance(options, dict) or set(options) - allowed:
+        raise ValueError("unsupported research request fields")
+    if 'manual_experiment' in options or 'manual_input_hashes' in options:
+        frozen = dict(options)
+        hashes = frozen.pop('manual_input_hashes', None)
+        if ('manual_experiment' not in frozen or not isinstance(hashes, dict)
+                or set(hashes) != {'raw_sha256', 'source_metadata_sha256'}):
+            raise ValueError('manual input binding required')
+        profile, _ = manual_request(frozen, advisor_mode='deterministic')
+        if set(frozen) != set(profile):
+            raise ValueError('manual request missing frozen settings')
+    validate_advisor_wire_options(options)
+
+
 def focused_campaign_key(
     *,
     raw_spy_json: str | Path,
@@ -81,7 +133,26 @@ def submit_focused_campaign(
     max_advisor_calls: int = 12,
     max_http_requests: int = 48,
     max_provider_seconds: float = 3600.0,
+    expected_manual_inputs: dict | None = None,
 ) -> TaskRecord:
+    options = json.loads(canonical_json(research_options or {}))
+    if 'manual_input_hashes' in options:
+        raise ValueError('manual input binding cannot be supplied as a research option')
+    if 'manual_experiment' in options:
+        from .focused_research import ResearchBudget
+        budget = ResearchBudget(max_rounds=rounds, max_new_candidates_per_round=candidates_per_round,
+            max_fit_calls=max_fit_calls, max_advisor_calls=max_advisor_calls, max_http_requests=max_http_requests,
+            max_provider_seconds=max_provider_seconds)
+        options, _ = manual_request(options, advisor_mode=advisor_mode, budget=budget)
+        if use_memory_prior is not False:
+            raise ValueError('manual experiment requires memory to be disabled')
+        hashes = manual_input_hashes(raw_spy_json, source_metadata)
+        if expected_manual_inputs is not None and hashes != expected_manual_inputs:
+            raise ValueError('manual input changed since preflight')
+        options['manual_input_hashes'] = hashes
+    elif expected_manual_inputs is not None:
+        raise ValueError('manual input binding requires a manual experiment')
+    _validate_frozen_options(options)
     key = focused_campaign_key(
         raw_spy_json=raw_spy_json,
         source_metadata=source_metadata,
@@ -101,10 +172,6 @@ def submit_focused_campaign(
     key = identity({"data_request": key, "provider": provider, "project": str(project), "tenant": tenant_id,
                     "memory": use_memory_prior, "source": source, "max_advisor_calls": int(max_advisor_calls), "max_http_requests":int(max_http_requests), "max_provider_seconds":float(max_provider_seconds),
                     "fixture_dir": str(Path(fixture_dir).resolve()), "operation_id": operation_id}, domain="focused-submit-v2")
-    options = json.loads(canonical_json(research_options or {}))
-    if set(options) - {"input_contract", "starting_baseline", "entry_mode", "change_scope", "allowed_feature_groups", "research_notes", "reviewed_evidence", "replay_call_ids", "literature_review_ids", "literature_project", "context_mode", "continuation_from", "feature_strategy", "diagnostic_mode", "research_protocol_id", "evidence_send_authorization", "advisor_wire_version"}:
-        raise ValueError("unsupported frozen research options")
-    validate_advisor_wire_options(options)
     if options:
         key = identity({"request": key, "options": options}, domain="focused-submit-options-v1")
     campaign_id = f"persistent-{key[:24]}"
@@ -158,7 +225,8 @@ def submit_focused_campaign(
             "data_domain": "us_equity",
             "tenant_id": tenant_id, "project_dir": str(project), "campaign_id": campaign_id, "operation_id": operation_id,
             "expected_source": identity(source, domain="research-execution-source-v1"), "expected_provider": provider,
-            "expected_raw_sha256": _sha256(Path(raw_spy_json)),
+            "expected_raw_sha256": (options['manual_input_hashes']['raw_sha256']
+                                    if 'manual_experiment' in options else _sha256(Path(raw_spy_json))),
         },
         start_immediately=start_immediately,
         idempotency_key=f"focused:{key}", hold=hold,
@@ -168,6 +236,9 @@ def submit_focused_campaign(
 def build_research_package(
     campaign_dir: str | Path,
     out_dir: str | Path | None = None,
+    *,
+    accepted_manifests: dict | None = None,
+    expected_campaign: dict | None = None,
 ) -> tuple[Path, Path]:
     root = Path(campaign_dir)
     if root.is_symlink():
@@ -195,6 +266,10 @@ def build_research_package(
         campaign = json.loads(content_bytes["campaign.json"])
     elif "campaign.partial.json" in content_bytes:
         campaign = json.loads(content_bytes["campaign.partial.json"])
+    if accepted_manifests is not None and (
+        expected_campaign is None or json.dumps(campaign, sort_keys=True) != json.dumps(expected_campaign, sort_keys=True)
+    ):
+        raise ValueError("workspace campaign changed before comparison export")
     snapshot = campaign.get("literature_snapshot")
     if snapshot is None and "literature/snapshot.json" in content_bytes:
         snapshot = json.loads(content_bytes["literature/snapshot.json"])
@@ -228,7 +303,7 @@ def build_research_package(
     # Build the human entry only after redistribution filtering; never revive
     # omitted literature, prompts or narratives in the readable projection.
     from .focused_summary import render_research_report
-    report = render_research_report(campaign, restricted=restricted).encode('utf-8')
+    report = render_research_report(campaign, restricted=restricted, manifests=accepted_manifests).encode('utf-8')
     content_bytes['REPORT.html'] = report
     files = [r for r in files if r['path'] != 'REPORT.html']
     files.append({'path': 'REPORT.html', 'sha256': hashlib.sha256(report).hexdigest(), 'size': len(report)})
@@ -267,8 +342,5 @@ def load_research_request(path: str | Path | None, expected_hash: str | None) ->
     payload = json.loads(target.read_bytes())
     if identity(payload, domain="focused-options-v1") != expected_hash:
         raise ValueError("frozen research request hash mismatch")
-    allowed = {"input_contract", "starting_baseline", "entry_mode", "change_scope", "allowed_feature_groups", "research_notes", "reviewed_evidence", "replay_call_ids", "literature_review_ids", "literature_project", "context_mode", "continuation_from", "feature_strategy", "diagnostic_mode", "research_protocol_id", "evidence_send_authorization", "advisor_wire_version"}
-    if not isinstance(payload, dict) or set(payload) - allowed:
-        raise ValueError("unsupported research request fields")
-    validate_advisor_wire_options(payload)
+    _validate_frozen_options(payload)
     return payload

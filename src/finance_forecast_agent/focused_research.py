@@ -49,6 +49,7 @@ from .focused_methods import (
     method_capability,
     model_method_capability,
     registered_model_params,
+    training_scopes,
     validate_registered_model,
 )
 from .focused_protocol import (
@@ -109,6 +110,44 @@ class ResearchBudget:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+MANUAL_WINDOW_SOURCE = "manual_window_v1"
+
+
+def manual_window_options(manual_experiment: dict) -> dict[str, Any]:
+    """Canonical opt-in kwargs shared by workspace preflight and the worker."""
+    if (not isinstance(manual_experiment, dict) or set(manual_experiment) != {"v", "axis", "sessions"}
+            or type(manual_experiment["v"]) is not int or manual_experiment["v"] != 1
+            or manual_experiment["axis"] != "training_window"
+            or type(manual_experiment["sessions"]) is not int or manual_experiment["sessions"] not in (504, 756)):
+        raise ValueError("manual_experiment requires v=1, axis=training_window and integer sessions=504 or 756")
+    split = FocusedSplitSpec()
+    return {
+        "manual_experiment": dict(manual_experiment),
+        "entry_mode": "goal", "change_scope": "feature_window", "diagnostic_mode": "on",
+        "use_memory_prior": False, "advisor_mode": "deterministic",
+        "feature_strategy": {"arm": "adaptive_batch", "search_seed": 42,
+                             "decision_support": "D", "feedback_support": "reference"},
+        "budget": ResearchBudget(max_rounds=1, max_new_candidates_per_round=1, max_advisor_calls=1,
+                                 max_fit_calls=split.baseline_fit_calls(len(DEFAULT_BASELINES)) + split.max_folds),
+    }
+
+
+def _manual_window_advice(start_id: str, policy: TrainingPolicy) -> tuple[dict, str]:
+    """Encode the user's sole choice; protocol fields come from the fixed template."""
+    from .focused_diagnostics import default_design
+
+    return {
+        "schema_version": "method_research_advice_v1", "research_update": None,
+        "hypotheses": [{
+            "statement": f"仅将扩展训练窗口改为最近 {policy.sessions} 个合格样本，比较共同测试行的 MAE。",
+            "parent_candidate_id": start_id, "control_candidate_id": start_id,
+            "action_type": "improve", "declared_axis": "training_window",
+            "training_policy": policy.to_dict(),
+            "research_design": default_design("RCP-01", question="overall"),
+        }],
+    }, MANUAL_WINDOW_SOURCE
 
 
 @dataclass(frozen=True)
@@ -1263,7 +1302,28 @@ class FocusedResearchController:
         research_protocol_id: str | None = None,
         evidence_send_authorization: dict | None = None,
         advisor_wire_version: str | None = None,
+        manual_experiment: dict | None = None,
     ):
+        self._manual_policy = None
+        self.manual_preview = None
+        if manual_experiment is not None:
+            fixed = manual_window_options(manual_experiment)
+            if (advisor_mode != fixed["advisor_mode"] or change_scope != fixed["change_scope"]
+                    or use_memory_prior is not False or diagnostic_mode not in (None, fixed["diagnostic_mode"])
+                    or entry_mode not in (None, fixed["entry_mode"]) or starting_baseline is not None
+                    or (feature_strategy is not None
+                        and canonical_json(feature_strategy) != canonical_json(fixed["feature_strategy"]))
+                    or (budget is not None and budget != fixed["budget"])
+                    or any(arg is not None for arg in (continuation_from, research_protocol_id, advisor_wire_version,
+                                                       evidence_send_authorization, benchmark_strategy, allowed_feature_groups))
+                    or research_notes or literature_review_ids or reviewed_evidence or replay_call_ids or feature_specs):
+                raise ValueError("manual window requires the fixed single-step local goal, strategy and fit budget")
+            feature_strategy = fixed["feature_strategy"]
+            budget = fixed["budget"]
+            self._manual_policy = TrainingPolicy("rolling", fixed["manual_experiment"]["sessions"])
+            if (input_provenance or {}).get("provenance_type", task.exposure) != task.exposure:
+                raise ValueError("manual window input exposure mismatch")
+            input_provenance = {**(input_provenance or {}), "provenance_type": task.exposure}
         self.project_dir = Path(project_dir).resolve()
         self.state_path = Path(state_path or os.getenv("FFA_STATE_DB") or self.project_dir / "runtime.sqlite3")
         self.checkpoint_hook = checkpoint_hook
@@ -1475,6 +1535,47 @@ class FocusedResearchController:
         if self.diagnostic_policy:
             self.spec.research_options["diagnostic_policy"] = self.diagnostic_policy
             self.spec.research_options["diagnostic_start_candidate_id"] = self.research_start.candidate_id
+        if self._manual_policy is not None:
+            self.spec.research_options["manual_experiment"] = fixed["manual_experiment"]
+            self.manual_preview = self._preview_manual_window()
+
+    def _preview_manual_window(self) -> dict:
+        """Validate actual controller inputs before opening a runtime or fitting a control."""
+        start = self.research_start
+        splits = self.split_spec.build_splits(len(self.frame))
+        if (start.candidate_id != "baseline_ridge" or start.model_family != "ridge_regression"
+                or start.seed != 42 or start.model_params != {"alpha": 1.0} or start.feature_groups != ["base_lags"]
+                or start.feature_program != empty_feature_program() or start.training_policy != TrainingPolicy()
+                or self.required_initial_fit_calls() + len(splits) != self.budget.max_fit_calls):
+            raise ValueError("manual window control or fit budget differs from the fixed Ridge template")
+        scopes = training_scopes(self.frame, self._manual_policy, splits)
+        return {
+            "source": MANUAL_WINDOW_SOURCE, "start_candidate_id": start.candidate_id,
+            "manual_experiment": dict(self.spec.research_options["manual_experiment"]),
+            "sessions": self._manual_policy.sessions, "training_policy": self._manual_policy.to_dict(),
+            "template": "RCP-01", "question": "overall", "max_fit_calls": self.budget.max_fit_calls,
+            "http_requests": 0, "folds": [
+                {k: scope[k] for k in ("fold_id", "eligible_count", "selected_count", "selected_train_hash",
+                                       "training_asof")} for scope in scopes
+            ],
+        }
+
+    def _verify_manual_window_plan(self, compiled, source, splits) -> None:
+        """A frozen plan may be resumed, never used to silently switch the user's experiment."""
+        if source != MANUAL_WINDOW_SOURCE or len(compiled) != 1:
+            raise ValueError("manual window requires one user-selected candidate")
+        hypothesis, candidate = compiled[0]
+        start = self.research_start
+        design = hypothesis.research_design or {}
+        expected = replace(start, training_policy=self._manual_policy)
+        if (candidate is None or candidate.fingerprint != expected.fingerprint
+                or candidate.parent_candidate_id != start.candidate_id or candidate.hypothesis_id != hypothesis.hypothesis_id
+                or hypothesis.control_candidate_id != start.candidate_id or hypothesis.parent_candidate_id != start.candidate_id
+                or hypothesis.action_type != "improve" or hypothesis.declared_axis != "training_window"
+                or hypothesis.source != MANUAL_WINDOW_SOURCE or design.get("recipe_id") != "RCP-01"
+                or design.get("question") != "overall" or "decision" in design
+                or design.get("method_contract", {}).get("training_plan") != training_scopes(self.frame, self._manual_policy, splits)):
+            raise ValueError("manual window plan differs from the confirmed control, window or training rows")
 
     def _diagnostic(self, result, splits):
         from .focused_diagnostics import derive_diagnostic
@@ -1660,20 +1761,20 @@ class FocusedResearchController:
                     ref = intern(facts)
                     common[ref] = facts
                     relative["facts_ref"] = ref
-                for field in ("volatility_groups", "raw_history_hash", "protected_division"):
-                    if field in projected:
-                        value = projected.pop(field)
+                for fact_key in ("volatility_groups", "raw_history_hash", "protected_division"):
+                    if fact_key in projected:
+                        value = projected.pop(fact_key)
                         ref = intern(value)
                         common[ref] = value
-                        projected[field+"_ref"] = ref
+                        projected[fact_key+"_ref"] = ref
                 stats = projected.get("training_features")
                 if isinstance(stats, list):
                     for fold in stats:
                         if "columns" in fold:
                             fold["columns_ref"] = intern(fold.pop("columns"))
                         scope = {key:fold.pop(key) for key in ("training_scope_hash", "training_rows_count", "columns_hash")}
-                        for field in ("training_scope_hash", "columns_hash"):
-                            scope[field+"_ref"] = intern(scope.pop(field))
+                        for fact_key in ("training_scope_hash", "columns_hash"):
+                            scope[fact_key+"_ref"] = intern(scope.pop(fact_key))
                         ref = intern(scope)
                         common[ref] = scope
                         fold["scope_ref"] = ref
@@ -2182,7 +2283,7 @@ class FocusedResearchController:
     def _feature_policy(self):
         return {"schema_version": "price_feature_planning_v2", "max_sampler_draws": 128, **self.feature_strategy,
             "sampler_limit_scope": "per_decision",
-            "max_decisions": self.budget.max_rounds, "max_proposal_slots": 4,
+            "max_decisions": self.budget.max_rounds, "max_proposal_slots": 1 if self._manual_policy else 4,
             "slots_per_decision": 4 if self.feature_strategy["arm"] == "one_shot" else self.budget.max_new_candidates_per_round,
             "execution_unit_size": self.budget.max_new_candidates_per_round}
 
@@ -2589,6 +2690,8 @@ class FocusedResearchController:
         return result, row
 
     def run(self) -> dict[str, Any]:
+        if self._manual_policy is not None and self._preview_manual_window() != self.manual_preview:
+            raise ValueError("manual experiment differs from its preflight")
         self.split_spec.build_splits(len(self.frame))
         minimum = self.required_initial_fit_calls()
         if self.budget.max_fit_calls < minimum:
@@ -2780,7 +2883,10 @@ class FocusedResearchController:
                     try:
                         if self.advisor.mode=="live":
                             runtime.reserve_provider_call(calls+1,OpenAIJsonClient().policy.deadline_seconds)
-                        advice, source = self.advisor.propose(prompt)
+                        if self._manual_policy is not None:
+                            advice, source = _manual_window_advice(self.research_start.candidate_id, self._manual_policy)
+                        else:
+                            advice, source = self.advisor.propose(prompt)
                         if self.advisor.mode=="live" and self.advisor.last_record:
                             returned={"prompt":prompt,"advice":advice,"source":source,"call_record":self.advisor.last_record}
                             runtime.put(f"returned_advice:{round_index}",returned,immutable=True)
@@ -2845,6 +2951,8 @@ class FocusedResearchController:
                         default_seed=self.estimator_seed, feature_registry={g: self.feature_registry[g] for g in self.allowed_feature_groups},
                         fixed_model=self.research_start if self.change_scope in {"features_only", "price_features", "feature_window", MODEL_METHOD_SCOPE} else None)
                     if self.feature_mode:
+                        if self._manual_policy is not None:
+                            self._verify_manual_window_plan(compiled, source, splits)
                         self._preflight_feature_plan(compiled, seen, splits)
                         runtime.settle_feature_decision(round_index, count=len(compiled))
                     if self.benchmark_strategy:
@@ -2872,6 +2980,8 @@ class FocusedResearchController:
                 source, prompt_hash, plan_hash = plan["advisor_source"], plan["prompt_hash"], plan["plan_hash"]
                 plan_ref = frozen["plan_ref"]
                 compiled = [(HypothesisSpec(**item["hypothesis"]), (CandidateConfig.from_dict(item["candidate"]) if item.get("candidate") else None)) for item in plan["items"]]
+                if self._manual_policy is not None:
+                    self._verify_manual_window_plan(compiled, source, splits)
             round_rows, new_executable, successful = [], 0, 0
             for hypothesis, candidate in compiled:
                 if candidate is None:
@@ -3078,7 +3188,9 @@ class FocusedResearchController:
         improvement = (reference_mae - best_overall.metrics["mae"]) / reference_mae if reference_mae > 0 else 0.0
         research_best = best_overall.candidate.candidate_id in {x.candidate.candidate_id for x in research_results}
         improved = research_best and improvement >= self.evaluation_policy.min_relative_mae_improvement
-        if stop_reason == "round_failed_no_completed_candidate":
+        if stop_reason == "fit_budget_exhausted" and self._manual_policy is not None:
+            execution_status, research_outcome = "partial", "inconclusive"
+        elif stop_reason == "round_failed_no_completed_candidate":
             execution_status = "failed" if not research_results else "partial"
             research_outcome = "inconclusive"
         elif not research_results:

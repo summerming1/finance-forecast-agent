@@ -251,13 +251,14 @@ def workspace_queue(state_path):
     return LocalTaskQueue(settings.get('root') or store.path.parent/'task_queue', state_path=store.path)
 
 
-def load_workspace_input(raw_path, source_metadata, options, *, include_raw_history=False):
+def load_workspace_input(raw_path, source_metadata, options, *, include_raw_history=False, expected_input_hashes=None):
     from .focused_byo import ExternalDatasetContract, load_external_focused_dataset
     from .focused_data import build_spy_daily_research_frame, build_spy_feature_research_frame
     if options.get('change_scope') in {'price_features','feature_window','feature_window_model'}:
         if options.get('input_contract'):
             raise ValueError('price feature research requires raw adjusted-price history, not external feature data')
-        frame, snapshot, raw = build_spy_feature_research_frame(raw_path, source_metadata_path=source_metadata)
+        frame, snapshot, raw = build_spy_feature_research_frame(raw_path, source_metadata_path=source_metadata,
+                                                               expected_input_hashes=expected_input_hashes)
         result = (frame, snapshot, {'feature_protocol':snapshot.feature_protocol, 'provenance_type':snapshot.exposure}, [])
         return (*result, raw) if include_raw_history else result
     if options.get('input_contract'):
@@ -274,17 +275,31 @@ def submit_workspace_mission(state_path, project_id, *, raw_path, source_metadat
                              question=SUPPORTED_QUESTION, options=None, budget=None,
                              advisor_mode='deterministic', fixture_dir=None,
                              tenant_id='default', operation_id=None, mission_id=None,
-                             start_immediately=True):
+                             start_immediately=True, expected_manual_inputs=None):
     """Validate without fitting, hold task, persist Mission link, then dispatch."""
     from .focused_adaptive import EvidenceIndex
-    from .focused_persistence import submit_focused_campaign, validate_advisor_wire_options
+    from .focused_persistence import (
+        manual_input_hashes,
+        manual_request,
+        submit_focused_campaign,
+        validate_advisor_wire_options,
+    )
     from .focused_protocol import FocusedSplitSpec
     from .focused_research import DEFAULT_BASELINES, FocusedResearchController, ResearchBudget
     store, project = _workspace_project(state_path, project_id, tenant_id)
     options = json.loads(json.dumps(options or {}))
-    allowed_options = {'input_contract','starting_baseline','entry_mode','change_scope','allowed_feature_groups','research_notes','reviewed_evidence','replay_call_ids','literature_review_ids','literature_project','context_mode','continuation_from','feature_strategy','diagnostic_mode','research_protocol_id','evidence_send_authorization','advisor_wire_version'}
+    allowed_options = {'input_contract','starting_baseline','entry_mode','change_scope','allowed_feature_groups',
+                       'research_notes','reviewed_evidence','replay_call_ids','literature_review_ids','literature_project',
+                       'context_mode','continuation_from','feature_strategy','diagnostic_mode','research_protocol_id',
+                       'evidence_send_authorization','advisor_wire_version','manual_experiment'}
     if not isinstance(options,dict) or set(options)-allowed_options:
         raise ValueError('unsupported workspace options')
+    if 'manual_experiment' in options:
+        options, budget = manual_request(options, advisor_mode=advisor_mode, budget=budget)
+        if expected_manual_inputs is None:
+            expected_manual_inputs = manual_input_hashes(raw_path, source_metadata)
+    elif expected_manual_inputs is not None:
+        raise ValueError('manual input binding requires a manual experiment')
     validate_advisor_wire_options(options)
     if options.get('change_scope') in {'feature_window','feature_window_model'}:
         options.setdefault('diagnostic_mode', 'on')
@@ -295,7 +310,8 @@ def submit_workspace_mission(state_path, project_id, *, raw_path, source_metadat
     if not isinstance(replay_ids,dict) or any(not isinstance(k,str) or not isinstance(v,str) for k,v in replay_ids.items()):
         raise ValueError('replay call map must contain exact string IDs')
     validate_supported_question(question)
-    frame, snapshot, provenance, specs, raw_history = load_workspace_input(raw_path, source_metadata, options, include_raw_history=True)
+    frame, snapshot, provenance, specs, raw_history = load_workspace_input(
+        raw_path, source_metadata, options, include_raw_history=True, expected_input_hashes=expected_manual_inputs)
     budget = budget or ResearchBudget()
     limits = {"max_rounds": (1,20), "max_new_candidates_per_round": (1,6), "max_fit_calls": (12,500), "max_advisor_calls": (1,40)}
     for key, (low, high) in limits.items():
@@ -311,6 +327,7 @@ def submit_workspace_mission(state_path, project_id, *, raw_path, source_metadat
     preflight = FocusedResearchController(project_dir=project['root'], frame=frame, dataset=snapshot,
         task=FocusedTaskSpec(exposure=snapshot.exposure) if snapshot.feature_protocol else FocusedTaskSpec(),
         raw_history=raw_history, feature_strategy=options.get('feature_strategy'),
+        manual_experiment=options.get('manual_experiment'),
         research_protocol_id=options.get('research_protocol_id'),
         advisor_wire_version=options.get('advisor_wire_version'),
         evidence_send_authorization=options.get('evidence_send_authorization'),
@@ -329,12 +346,15 @@ def submit_workspace_mission(state_path, project_id, *, raw_path, source_metadat
                'raw_sha256':snapshot.raw_sha256,'options':options,'budget':budget.to_dict(),
                'advisor_mode':advisor_mode,'question':question,'tenant_id':tenant_id,
                'fixture_dir':str(Path(fixture_dir or Path(project['root'])/'llm_fixtures_focused').resolve())}
+    if expected_manual_inputs is not None:
+        request['manual_input_hashes'] = expected_manual_inputs
     operation_key = identity({'project':project_id,'operation':operation_id}, domain='workspace-operation-v1')
     store.put('workspace-requests', operation_key, request, immutable=True)
     missions = MissionStore(project['root'], state_path=store.path, tenant_id=tenant_id)
     mission = missions.create(question, mission_id=mission_id)
     queue = workspace_queue(store.path)
     task = submit_focused_campaign(queue, project_dir=project['root'], raw_spy_json=raw_path,
+        expected_manual_inputs=expected_manual_inputs,
         source_metadata=source_metadata, advisor_mode=advisor_mode, fixture_dir=request['fixture_dir'],
         rounds=budget.max_rounds,candidates_per_round=budget.max_new_candidates_per_round,max_fit_calls=budget.max_fit_calls,
         tenant_id=tenant_id, operation_id=operation_key, research_options=options, use_memory_prior=not bool(options.get('diagnostic_mode')), hold=True, start_immediately=False,
@@ -494,13 +514,16 @@ def export_workspace_package(state_path, project_id, campaign_id, *, tenant_id='
     mission = MissionStore(current['project']['root'], state_path=state_path, tenant_id=tenant_id).load(current['link']['mission_id'])
     atomic_json(root/'mission.json', mission.to_dict())
     RuntimeDB(state_path).export_events('campaign:'+campaign_id, root/'events.jsonl')
-    return build_research_package(root)
+    return build_research_package(root, accepted_manifests=current['accepted_manifests'],
+                                  expected_campaign=current['payload'])
 
 
 def refit_workspace_model(state_path, project_id, campaign_id, candidate_id, *, tenant_id='default') -> Path:
     from .focused_delivery import refit_model_bundle
     from .focused_research import CandidateConfig
     current = workspace_campaign(state_path, project_id, campaign_id, tenant_id=tenant_id)
+    if 'manual_experiment' in (current['request'].get('options') or {}):
+        raise ValueError('a manual window experiment is limited to the confirmed research fits')
     details = current['projection']['candidate_details']
     if candidate_id not in details or current['task']['status'] != 'completed':
         raise ValueError('select an accepted candidate from a completed campaign')
@@ -595,6 +618,8 @@ def _continuation_snapshot(state_path, project_id, campaign_id, candidate_id, *,
     """Resolve an accepted parent; a caller cannot self-certify lineage or evidence."""
     from .focused_research import CandidateConfig
     current = workspace_campaign(state_path, project_id, campaign_id, tenant_id=tenant_id)
+    if 'manual_experiment' in (current['request'].get('options') or {}):
+        raise ValueError('a manual window experiment cannot be inherited. Confirm a new experiment instead')
     if current['task']['status'] != 'completed':
         raise ValueError('new research requires a completed parent; use resume for interrupted work')
     saved = current['projection']['candidate_details'].get(candidate_id)
@@ -614,8 +639,8 @@ def _continuation_snapshot(state_path, project_id, campaign_id, candidate_id, *,
         raise PermissionError('parent contract authority mismatch')
     accepted_view = dict(saved)
     if body.get('research_options', {}).get('diagnostic_policy'):
-        for field, key in (('diagnostic', 'diagnostic:'), ('observation', 'observation:')):
-            projected = accepted_view.pop(field, None)
+        for projection_field, key in (('diagnostic', 'diagnostic:'), ('observation', 'observation:')):
+            projected = accepted_view.pop(projection_field, None)
             if projected is not None:
                 evidence = store.get('campaign:'+campaign_id, key+candidate_id)
                 if not evidence or evidence['body'] != projected:

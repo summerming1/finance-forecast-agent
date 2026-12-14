@@ -217,7 +217,7 @@ def _evidence_report(payload,esc):
     return out
 
 
-def build_round_reviews(payload: dict) -> list[dict]:
+def build_round_reviews(payload: dict, *, manifests: dict | None = None) -> list[dict]:
     """Chinese read-only facts, not a regenerated Advisor explanation or selection."""
     rounds = payload.get('rounds') or []
     reviews = []
@@ -226,6 +226,11 @@ def build_round_reviews(payload: dict) -> list[dict]:
         hypothesis = item.get('hypothesis') or {}
         info = (item.get('observation') or {}).get('information') or {}
         value = _number(info.get('relative_mae_improvement'))
+        if manifests is not None:
+            cid = candidate.get('candidate_id')
+            ref = hypothesis.get('control_candidate_id') or candidate.get('parent_candidate_id')
+            pairs = build_candidate_comparison(payload, manifests, cid)['comparisons'] if cid and ref else []
+            value = next((p['relative_mae_improvement'] for p in pairs if p['reference_candidate_id'] == ref), None)
         comparison = ('比较未知：缺少已保存的可比观察' if value is None else
                       'MAE不变' if value == 0 else
                       f"MAE{'降低' if value > 0 else '升高'}{abs(value)*100:.3f}%")
@@ -265,7 +270,8 @@ def build_round_reviews(payload: dict) -> list[dict]:
         reviews.append({'round_index': batch.get('round_index'),
             'prior_results': [experiment(i) for i in rounds[position-1].get('items', [])] if position else [],
             'experiments': [experiment(i) for i in batch.get('items', [])],
-            'policy_note': ('有限规则演示，不是LLM研究判断。该参考策略按预设分支及已有研究候选MAE等选择后续合法实验。'
+            'policy_note': ('用户选窗口，系统套用已登记检验模板。' if source == 'manual_window_v1' else
+                            '有限规则演示，不是LLM研究判断。该参考策略按预设分支及已有研究候选MAE等选择后续合法实验。'
                             if rule else '展示原已冻结建议；引用有效不代表解释已获证实，不补写缺失的选择理由。'),
             'recorded_choice_reason': update.get('choice_reason') if isinstance(update, dict) else None,
             'limitation': '分数只说明本次开发比较；噪声、特征与训练分布等竞争原因尚未区分。',
@@ -297,7 +303,7 @@ def proposal_validation_summary(payload):
         'note':'整个提案未被接受；未自动补字段、截短回答或再次调用模型。这里只展示结构问题，修正后仍须通过引用、语义和资源门禁。'}
 
 
-def render_research_report(payload: dict, *, restricted: bool = False) -> str:
+def render_research_report(payload: dict, *, restricted: bool = False, manifests: dict | None = None) -> str:
     """Standalone escaped HTML projection; no scripts, remote assets, fits or LLM."""
     esc = lambda value: html.escape(str(value if value is not None else '未知'))
     labels = {'completed': '已完成', 'failed': '执行失败（不是科学负结果）',
@@ -337,7 +343,8 @@ def render_research_report(payload: dict, *, restricted: bool = False) -> str:
         groups = '、'.join(group_names.get(g,g) for g in start.get('feature_groups') or []) or '未知'
         models = {'ridge_regression':'Ridge', 'random_forest_regressor':'随机森林', 'gradient_boosting_regressor':'梯度提升'}
         body += '<p>对象：'+esc(start.get('candidate_id'))+'；模型：'+esc(models.get(start.get('model_family'),start.get('model_family')))+'；参数：'+esc(start.get('model_params'))+'；特征组：'+esc(groups)+'；窗口：'+esc(window)+'</p>'
-        for review in build_round_reviews(payload):
+        body += _verified_comparisons_html(payload, manifests or {}, esc)
+        for review in build_round_reviews(payload, manifests=manifests or {}):
             body += f'<h2>第 {esc(review["round_index"])} 轮</h2><p>{esc(review["policy_note"])}</p>'
             if review['prior_results']:
                 body += '<h3>上一轮实际结果</h3>'
@@ -385,6 +392,129 @@ def _report_formula(node, depth=0):
     return str(op or '未知运算')+'（完整表达式见原AST）'
 
 
+def _targets(manifest, candidate_id, campaign_id):
+    """Accept only complete, disjoint, ordered labels. Training windows may differ."""
+    if not isinstance(manifest, dict) or manifest.get('execution_conformant') is not True:
+        return None
+    if manifest.get('candidate_id', candidate_id) != candidate_id:
+        return None
+    if campaign_id and manifest.get('campaign_id', campaign_id) != campaign_id:
+        return None
+    spec = manifest.get('split_spec')
+    folds = manifest.get('fold_row_contracts')
+    if not isinstance(spec, dict) or not spec or not isinstance(folds, list) or not folds:
+        return None
+    size = spec.get('test_size')
+    expected = spec.get('max_folds', len(folds))
+    if type(expected) is not int or expected != len(folds):
+        return None
+    if 'test_size' in spec and (type(size) is not int or size <= 0):
+        return None
+    targets, seen = [], set()
+    for index, fold in enumerate(folds):
+        if not isinstance(fold, dict) or type(fold.get('fold_id')) is not int or fold['fold_id'] != index:
+            return None
+        rows = fold.get('test_row_ids')
+        if not isinstance(rows, list) or not rows or (size and len(rows) != size):
+            return None
+        if any(type(r) is not int or r < 0 or r in seen for r in rows) or len(set(rows)) != len(rows):
+            return None
+        seen.update(rows)
+        targets.append((index, rows))
+    return targets
+
+
+def _mae(metrics):
+    value = _number(metrics.get('mae')) if isinstance(metrics, dict) else None
+    return value if value is not None and value >= 0 else None
+
+
+def _fold_scores(result, targets):
+    scores = {}
+    for fold in result.get('fold_metrics') or []:
+        key = fold.get('fold_id') if isinstance(fold, dict) else None
+        if type(key) is not int or not 0 <= key < len(targets):
+            continue
+        count = len(targets[key][1])
+        scores[key] = None if key in scores or fold.get('test_count', count) != count else _mae(fold)
+    return scores
+
+
+def _fold_changes(current, result, cm, ref, targets):
+    left, right = _fold_scores(current, targets), _fold_scores(result, targets)
+    changes = []
+    for index, ids in targets:
+        a, b = left.get(index), right.get(index)
+        train, control = cm['fold_row_contracts'][index], ref['fold_row_contracts'][index]
+        changes.append({
+            'fold_id': index, 'test_count': len(ids), 'current_mae': a, 'reference_mae': b,
+            'mae_delta_current_minus_reference': a-b if a is not None and b is not None else None,
+            'current_train_count': train.get('train_count'), 'reference_train_count': control.get('train_count'),
+            'eligible_count': train.get('eligible_count'), 'current_train_first': train.get('train_first_row'),
+            'current_train_last': train.get('train_last_row'),
+        })
+    return changes
+
+
+def _selection_reference(payload):
+    """Identify the stored control in the frozen policy. Never select a recommendation here."""
+    recommendation = (payload.get('diagnostic_research') or {}).get('recommendation') or {}
+    policy = recommendation.get('selection_policy') or {}
+    if policy.get('reference') != 'best_fixed_control_or_user_start':
+        return None
+    choices = list(payload.get('baseline_results') or [])
+    start = recommendation.get('research_start') or {}
+    if start:
+        choices.append(start)
+    pairs = [(_mae(row.get('metrics')), (row.get('candidate') or {}).get('candidate_id') or row.get('candidate_id'))
+             for row in choices]
+    valid = [(score, cid) for score, cid in pairs if score is not None and cid]
+    return min(valid)[1] if valid else None
+
+
+def _verified_comparisons_html(payload, manifests, esc):
+    pieces = ['<h2>同一批测试样本的对照</h2>']
+    for key, title in [('terminal_status', '终止状态'), ('research_outcome', '研究结论'),
+                       ('best_candidate_id', '观察最佳'), ('confirmation_status', '独立确认')]:
+        pieces.append(f'{title} {esc(payload.get(key))}　')
+    for batch in payload.get('rounds', []):
+        for item in batch.get('items', []):
+            cid = (item.get('candidate') or {}).get('candidate_id')
+            if not cid or item.get('status') != 'completed':
+                if item.get('error_type'):
+                    pieces.append('<p>执行中断，原因 '+esc(item['error_type'])+'</p>')
+                continue
+            view = build_candidate_comparison(payload, manifests, cid)
+            ref = (item.get('hypothesis') or {}).get('control_candidate_id') or view['config_diff_reference']
+            pair = next((p for p in view['comparisons'] if p['reference_candidate_id'] == ref), {})
+            pieces.append(f'<h3>{esc(cid)} · 分数参照 {esc(ref)}</h3>')
+            pieces.append(f"<p>配置参照 {esc(view['config_diff_reference'])}　冻结筛选参照 {esc(view['selection_reference_id'])}</p>")
+            pieces.append('<details><summary>已记录的配置差异</summary><pre>'+esc(view['actual_config_diff'])+'</pre></details>')
+            if not pair.get('comparable'):
+                pieces.append('<p>不可比较。请核对已验收的任务、数据、切分、样本与执行清单。</p>')
+                continue
+            gain = pair['relative_mae_improvement']
+            label = '未知（参照为零）' if gain is None else f'{gain:+.3%}'
+            pieces.append('<p>相对 MAE 改善 '+label+'。下表差值为当前减参照，正值表示变差。</p>')
+            pieces.append('<table><tr><th>折</th><th>共同样本</th><th>参照训练行数</th><th>当前训练行数与范围</th>'
+                          '<th>参照 MAE</th><th>当前 MAE</th><th>差值</th></tr>')
+            for fold in pair['fold_deltas']:
+                delta = fold['mae_delta_current_minus_reference']
+                change = None if delta is None else f'{delta:+.8f}' + (' 变差' if delta > 0 else '')
+                bounds = [fold['current_train_first'], fold['current_train_last']]
+                scope = str(fold['current_train_count']) if fold['current_train_count'] is not None else '未知'
+                if None not in bounds:
+                    scope += f' [{bounds[0]}–{bounds[1]}]'
+                cells = [fold['fold_id'] + 1, fold['test_count'], fold['reference_train_count'], scope,
+                         fold['reference_mae'], fold['current_mae'], change]
+                pieces.append('<tr>'+''.join('<td>'+esc(v)+'</td>' for v in cells)+'</tr>')
+            pieces.append('</table>')
+            if not pair['fold_metrics_complete']:
+                pieces.append('<p>部分折的指标缺失或冲突，无法判断所有折的变化。</p>')
+    return ''.join(pieces)
+
+
+
 def build_candidate_comparison(payload: dict, manifests: dict, candidate_id: str) -> dict:
     """Pure view of already accepted numbers, gated by actual manifest row IDs."""
     results = {r['candidate']['candidate_id']: r for r in payload.get('baseline_results', [])}
@@ -398,7 +528,9 @@ def build_candidate_comparison(payload: dict, manifests: dict, candidate_id: str
     results.update({cid: i['result'] for cid, i in items.items()})
     keys = ('task_id', 'task_version', 'dataset_fingerprint', 'split_spec', 'evaluation_policy')
     current = results.get(candidate_id, {})
-    cm = manifests.get(candidate_id, {})
+    campaign_id = (payload.get('campaign') or {}).get('campaign_id')
+    cm = manifests.get(candidate_id) or {}
+    targets = _targets(cm, candidate_id, campaign_id)
     comparisons, rows = [], []
     for cid, result in results.items():
         roles = (['fixed_control'] if cid in controls else ['research_candidate'] if cid in items else [])
@@ -408,33 +540,26 @@ def build_candidate_comparison(payload: dict, manifests: dict, candidate_id: str
         rows.append({'candidate_id': cid, 'roles': ', '.join(roles), **copy.deepcopy(result.get('metrics', {}))})
         if cid == candidate_id:
             continue
-        ref = manifests.get(cid, {})
-        method_comparison = 'focused_execution_manifest_v3' in {cm.get('schema_version'),ref.get('schema_version')}
-        def targets(manifest):
-            folds=manifest.get('fold_row_contracts')
-            if not isinstance(folds,list) or not folds:return None
-            return [{'fold_id':r.get('fold_id'),'test_row_ids':r.get('test_row_ids')} for r in folds]
-        same_rows = (targets(cm) is not None and targets(cm)==targets(ref)) if method_comparison else (
-            cm.get('fold_row_contracts') is not None and cm['fold_row_contracts']==ref.get('fold_row_contracts'))
-        comparable = (cm.get('execution_conformant') is True and ref.get('execution_conformant') is True
-                      and same_rows
-                      and all(cm.get(k) is not None and cm.get(k) == ref.get(k) for k in keys))
-        score, baseline = _number(current.get('metrics', {}).get('mae')), _number(result.get('metrics', {}).get('mae'))
-        comparable = bool(comparable and score is not None and baseline is not None)
-        folds = []
-        if comparable:
-            reference_folds = {f['fold_id']: f for f in result.get('fold_metrics', [])}
-            for f in current.get('fold_metrics', []):
-                other = reference_folds.get(f['fold_id'], {})
-                a, b = _number(f.get('mae')), _number(other.get('mae'))
-                if a is not None and b is not None:
-                    folds.append({'fold_id': f['fold_id'], 'mae_delta_current_minus_reference': a-b})
+        ref = manifests.get(cid) or {}
+        score, baseline = _mae(current.get('metrics')), _mae(result.get('metrics'))
+        comparable = bool(
+            targets and targets == _targets(ref, cid, campaign_id)
+            and score is not None and baseline is not None
+            and all(cm.get(k) and cm[k] == ref.get(k) for k in keys)
+            and all(isinstance(cm[k], str) and cm[k].strip() for k in keys[:3])
+            and isinstance(cm['evaluation_policy'], dict)
+        )
+        if comparable and 'focused_execution_manifest_v3' not in {cm.get('schema_version'), ref.get('schema_version')}:
+            comparable = cm['fold_row_contracts'] == ref['fold_row_contracts']
+        folds = _fold_changes(current, result, cm, ref, targets) if comparable else []
         comparisons.append({'candidate_id': candidate_id, 'reference_candidate_id': cid,
             'comparable': comparable, 'reason': 'same accepted task/data/split/target rows/policy' if comparable else 'missing or different accepted comparison identity',
             'relative_mae_improvement': (baseline-score)/baseline if comparable and baseline > 0 else None,
-            'fold_deltas': folds})
+            'fold_deltas': folds,
+            'fold_metrics_complete': bool(folds) and all(f['mae_delta_current_minus_reference'] is not None for f in folds)})
     item = items.get(candidate_id, {})
     return {'schema_version': 'focused_candidate_comparison_v1', 'candidate_id': candidate_id,
+            'selection_reference_id': _selection_reference(payload),
             'user_start_candidate_id': user_id, 'rows': rows, 'comparisons': comparisons,
             'actual_config_diff': copy.deepcopy(item.get('config_diff')),
             'config_diff_reference': current.get('candidate', {}).get('parent_candidate_id'),

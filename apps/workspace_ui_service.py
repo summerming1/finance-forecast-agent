@@ -17,6 +17,7 @@ from finance_forecast_agent import research_mission as mission
 from finance_forecast_agent.focused_data import FocusedTaskSpec
 from finance_forecast_agent.focused_identity import file_sha256, identity
 from finance_forecast_agent.focused_literature import literature_choices
+from finance_forecast_agent.focused_persistence import manual_input_hashes, manual_request
 from finance_forecast_agent.focused_protocol import FEATURE_GROUPS
 from finance_forecast_agent.focused_research import FocusedResearchController, ResearchBudget
 from finance_forecast_agent.focused_state import RuntimeDB, now, safe_id
@@ -28,7 +29,7 @@ FORM_FIELDS = {
     'mode', 'entry_mode', 'starting_config', 'change_scope', 'allowed_feature_groups', 'research_notes',
     'preset', 'budget', 'fixture_dir', 'replay_call_ids', 'literature_project', 'literature_review_ids',
     'data_consent', 'live_consent', 'feature_strategy', 'diagnostic_mode',
-    'research_protocol_id', 'evidence_send_consent', 'advisor_wire_version',
+    'research_protocol_id', 'evidence_send_consent', 'advisor_wire_version', 'manual_experiment',
 }
 BUDGET_FIELDS = {'max_rounds', 'max_new_candidates_per_round', 'max_fit_calls', 'max_advisor_calls',
                  'max_http_requests', 'max_provider_seconds'}
@@ -72,6 +73,12 @@ class WorkspaceUI:
         if form.get('data_consent') is not True:
             raise PermissionError('Explicit data/permission confirmation is required')
         mode = form.get('mode', 'deterministic')
+        manual = 'manual_experiment' in form
+        if manual:
+            common = {'project_id', 'project_dir', 'raw_path', 'source_metadata', 'data_consent', 'mode', 'input_kind'}
+            manual_options, manual_budget = manual_request(
+                {k: v for k, v in form.items() if k not in common}, advisor_mode=mode)
+            form = {**form, **manual_options}
         if mode not in {'deterministic', 'live', 'replay'}:
             raise ValueError('Unsupported Advisor mode')
         if mode == 'live' and form.get('live_consent') is not True:
@@ -153,7 +160,12 @@ class WorkspaceUI:
             options['replay_call_ids'] = mapping
         elif form.get('replay_call_ids'):
             raise ValueError('Replay call mapping supplied for a non-Replay run')
-        if form.get('preset', 'quick') == 'quick':
+        confirmed_inputs = None
+        if manual:
+            options = manual_options
+            budget = manual_budget
+            confirmed_inputs = manual_input_hashes(raw, source)
+        elif form.get('preset', 'quick') == 'quick':
             if method_mode:
                 one_shot = (options.get('feature_strategy') or {}).get('arm') == 'one_shot'
                 budget = ResearchBudget(max_rounds=1 if one_shot else 2,
@@ -176,17 +188,19 @@ class WorkspaceUI:
                                ('max_http_requests', 1, 200), ('max_provider_seconds', 1, 86400)]:
             if not low <= getattr(budget, key) <= high:
                 raise ValueError('Budget is outside the workspace bounds: ' + key)
-        frame, snapshot, provenance, specs, raw_history = mission.load_workspace_input(raw, source, options, include_raw_history=True)
+        frame, snapshot, provenance, specs, raw_history = mission.load_workspace_input(
+            raw, source, options, include_raw_history=True, expected_input_hashes=confirmed_inputs)
         controller = FocusedResearchController(
             project_dir=project_dir, task=FocusedTaskSpec(exposure=snapshot.exposure) if price_mode else FocusedTaskSpec(),
             dataset=snapshot, frame=frame, budget=budget,
             advisor_mode=mode, fixture_dir=fixture, state_path=self.state_path, tenant_id=self.tenant_id,
             starting_baseline=options.get('starting_baseline'), entry_mode=options['entry_mode'],
             change_scope=options['change_scope'], allowed_feature_groups=options.get('allowed_feature_groups'),
-            research_notes=options['research_notes'], input_provenance=provenance, feature_specs=specs,
-            literature_project=options['literature_project'], literature_review_ids=review_ids,
+            research_notes=options.get('research_notes', ''), input_provenance=provenance, feature_specs=specs,
+            literature_project=options.get('literature_project'), literature_review_ids=review_ids,
             context_mode='compact_v1', replay_call_ids=options.get('replay_call_ids'),
             raw_history=raw_history, feature_strategy=options.get('feature_strategy'),
+            manual_experiment=options.get('manual_experiment'),
             research_protocol_id=options.get('research_protocol_id'),
             advisor_wire_version=options.get('advisor_wire_version'),
             evidence_send_authorization=options.get('evidence_send_authorization'),
@@ -202,8 +216,12 @@ class WorkspaceUI:
                    'budget': budget.to_dict(), 'advisor_mode': mode, 'fixture_dir': fixture}
         binding = {'request': request, 'raw_sha256': snapshot.raw_sha256,
                    'dataset_fingerprint': snapshot.semantic_fingerprint,
-                   'source_metadata_sha256': file_sha256(source) if source else None,
+                   'source_metadata_sha256': (confirmed_inputs['source_metadata_sha256'] if manual
+                                              else file_sha256(source) if source else None),
                    'literature': controller.literature_snapshot, 'provider': provider}
+        if manual:
+            request['manual_input_hashes'] = confirmed_inputs
+            binding.update(manual_preview=controller.manual_preview, split_spec=controller.split_spec.to_dict())
         preview = {'preflight_hash': identity(binding, domain='workspace-ui-preflight-v1'),
                    'dataset': snapshot.to_dict(), 'budget': budget.to_dict(),
                    'input_verification': provenance or {'provenance_type': 'historical_development_only'},
@@ -211,6 +229,9 @@ class WorkspaceUI:
                    'initial_fit_calls': controller.required_initial_fit_calls(),
                    'mode': mode, 'literature_count': len(review_ids), 'currency_cost': None,
                    'provider': provider, 'fit_calls_started': 0, 'http_requests_sent': 0}
+        if manual:
+            preview.update(manual_experiment=options['manual_experiment'], manual_preview=controller.manual_preview,
+                           split_spec=binding['split_spec'], manual_input_hashes=confirmed_inputs)
         if price_mode:
             from finance_forecast_agent.focused_feature_program import feature_capability
             preview.update(feature_capability=feature_capability(), feature_strategy=controller.feature_strategy,
@@ -257,6 +278,14 @@ class WorkspaceUI:
                                   'status': final.get('execution_status') or task['status'],
                                   'outcome': final.get('research_outcome'), 'mode': request['advisor_mode'],
                                   'created_at': task.get('created_at', ''), 'updated_at': task.get('updated_at', '')})
+                if 'manual_experiment' in (request.get('options') or {}):
+                    items = [row for batch in final.get('rounds', []) for row in batch.get('items', [])
+                             if row.get('status') == 'completed']
+                    result = (items[0].get('result') or {}) if len(items) == 1 else {}
+                    recommendation = (final.get('diagnostic_research') or {}).get('recommendation') or {}
+                    campaigns[-1].update(manual_experiment=request['options']['manual_experiment'],
+                        manual_summary={'mae': (result.get('metrics') or {}).get('mae'),
+                                        'selection': recommendation.get('selection_action')})
         campaigns.sort(key=lambda r: (r['updated_at'], r['campaign_id']), reverse=True)
         result = {'schema_version': 'agent_workspace_ui_v1', 'projects': projects, 'campaigns': campaigns,
                   'current': None, 'errors': errors, 'input_choices': [],
@@ -287,15 +316,18 @@ class WorkspaceUI:
                                'training_execution': data.get('training_execution'),
                                'diagnostic': detail.get('diagnostic'), 'observation': detail.get('observation'),
                                'reused_candidate_id': detail.get('reused_candidate_id')})
+        manual = 'manual_experiment' in (current['request'].get('options') or {})
         selected = candidate_id if candidate_id in details else payload.get('best_candidate_id')
+        if manual and candidate_id not in details:
+            selected = next((row['id'] for row in candidates if row['role'] == 'research_candidate'), selected)
         if selected not in details:
             selected = next(iter(details), '')
         selection = next((r for r in candidates if r['id'] == selected), None)
-        deliverable = bool(selection and selection['status'] == 'completed' and
+        deliverable = bool(not manual and selection and selection['status'] == 'completed' and
                            not selection['candidate']['model_family'].startswith('naive_') and
                            current['task']['status'] == 'completed')
         refits = mission.workspace_refits(self.state_path, project_id, campaign_id, selected,
-                                         tenant_id=self.tenant_id) if selected else []
+                                         tenant_id=self.tenant_id) if selected and not manual else []
         # Delivery is explicit and independent of the read-only inspected candidate.
         recommendation = (payload.get('diagnostic_research') or {}).get('recommendation') or {}
         recommended_id = (recommendation.get('selected_recommendation') or {}).get('candidate_id')
@@ -303,10 +335,10 @@ class WorkspaceUI:
             recommended_id = None  # Never promote legacy best/selected as a frozen recommendation.
         delivery = {'recommendation_id': recommended_id, 'by_candidate': {}}
         for row in candidates:
-            eligible = bool(row['status'] == 'completed' and
+            eligible = bool(not manual and row['status'] == 'completed' and
                             not row['candidate']['model_family'].startswith('naive_') and
                             current['task']['status'] == 'completed')
-            records = refits if row['id'] == selected else mission.workspace_refits(
+            records = refits if manual or row['id'] == selected else mission.workspace_refits(
                 self.state_path, project_id, campaign_id, row['id'], tenant_id=self.tenant_id)
             delivery['by_candidate'][row['id']] = {'eligible': eligible, 'refits': records}
         summary = mission.workspace_research_summary(self.state_path, project_id, campaign_id, tenant_id=self.tenant_id)
@@ -343,7 +375,7 @@ class WorkspaceUI:
                                  payload, current['accepted_manifests'], r['id'])
                                  for r in candidates if r['role'] == 'research_candidate'},
                              'request': current['request'], 'summary': summary,
-                             'round_reviews': build_round_reviews(payload),
+                             'round_reviews': build_round_reviews(payload, manifests=current['accepted_manifests']),
                              'selected_candidate_id': selected, 'candidates': candidates, 'refits': refits,
                              'deliverable': deliverable, 'review': current['review'], 'events': safe_events,
                              'best_comparison': build_candidate_comparison(payload, current['accepted_manifests'], payload['best_candidate_id']) if payload.get('best_candidate_id') else None,
@@ -401,6 +433,7 @@ class WorkspaceUI:
                 _, task = mission.submit_workspace_mission(
                     self.state_path, pid, raw_path=request['raw_path'], source_metadata=request['source_metadata'],
                     options=request['options'], budget=ResearchBudget(**request['budget']),
+                    expected_manual_inputs=request.get('manual_input_hashes'),
                     advisor_mode=request['advisor_mode'], fixture_dir=request['fixture_dir'],
                     tenant_id=self.tenant_id, operation_id=operation_id)
                 return {'project_id': pid, 'campaign_id': task.research_context['campaign_id'], 'task_id': task.task_id}

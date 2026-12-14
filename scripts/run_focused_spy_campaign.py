@@ -43,6 +43,10 @@ def main() -> None:
     task = FocusedTaskSpec()
     from finance_forecast_agent.focused_persistence import load_research_request
     options = load_research_request(args.request_json, args.request_hash)
+    if 'manual_experiment' in options and (
+            args.advisor_mode != 'deterministic' or not args.no_memory or args.replay_call_map
+            or args.literature_project or args.literature_review_ids or args.context_mode):
+        raise ValueError('manual experiment cannot override its frozen execution settings')
     if options.get('change_scope') in {'feature_window','feature_window_model'}:
         options.setdefault('diagnostic_mode', 'on')
     provenance, feature_specs = {}, []
@@ -51,7 +55,8 @@ def main() -> None:
         if options.get("input_contract"):
             raise ValueError("price research does not accept external feature datasets")
         frame, snapshot, raw_history = build_spy_feature_research_frame(
-            args.raw_spy_json, task=task, source_metadata_path=args.source_metadata)
+            args.raw_spy_json, task=task, source_metadata_path=args.source_metadata,
+            expected_input_hashes=options.get('manual_input_hashes'))
         task = FocusedTaskSpec(exposure=snapshot.exposure)
         provenance = {"feature_protocol": snapshot.feature_protocol, "provenance_type": snapshot.exposure}
     elif options.get("input_contract"):
@@ -70,6 +75,7 @@ def main() -> None:
         dataset=snapshot,
         frame=frame,
         raw_history=raw_history, feature_strategy=options.get("feature_strategy"),
+        manual_experiment=options.get('manual_experiment'),
         diagnostic_mode=options.get("diagnostic_mode"),
         research_protocol_id=options.get('research_protocol_id'),
         advisor_wire_version=options.get('advisor_wire_version'),

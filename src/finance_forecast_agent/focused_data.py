@@ -142,7 +142,8 @@ def validate_price_history(frame: pd.DataFrame) -> pd.DataFrame:
     return copy
 
 
-def load_spy_price_history(raw_json_path: str | Path, *, source_metadata_path: str | Path | None = None
+def load_spy_price_history(raw_json_path: str | Path, *, source_metadata_path: str | Path | None = None,
+                           expected_input_hashes: dict | None = None
                            ) -> tuple[pd.DataFrame, dict]:
     """Strict price-only Yahoo adapter; raw bytes/revision remain explicit."""
     cap = feature_capability()
@@ -150,6 +151,9 @@ def load_spy_price_history(raw_json_path: str | Path, *, source_metadata_path: s
     # work budget. This does not assert a bound on the Python decoder's heap.
     with Path(raw_json_path).open("rb") as handle:
         raw = handle.read(cap["max_compute_bytes"] + 1)
+    raw_digest = _sha256_bytes(raw)
+    if expected_input_hashes is not None and raw_digest != expected_input_hashes['raw_sha256']:
+        raise ValueError("manual input price bytes differ from the confirmed snapshot")
     payload = _decode_bounded_json(raw, cap["max_compute_bytes"])
     if not isinstance(payload, dict):
         raise ValueError("invalid Yahoo chart object")  # noqa: TRY004 - data contract
@@ -157,15 +161,21 @@ def load_spy_price_history(raw_json_path: str | Path, *, source_metadata_path: s
     history["timestamp"] = history["timestamp"].dt.normalize()
     history = validate_price_history(history)
     source = {}
+    metadata_digest = None
     if source_metadata_path is not None:
         with Path(source_metadata_path).open("rb") as handle:
-            source = _decode_bounded_json(handle.read(cap["max_json_bytes"] + 1), cap["max_json_bytes"])
+            metadata = handle.read(cap["max_json_bytes"] + 1)
+        metadata_digest = _sha256_bytes(metadata)
+        source = _decode_bounded_json(metadata, cap["max_json_bytes"])
         if not isinstance(source, dict):
             raise ValueError("source metadata must be an object")
+    # Verify the exact consumed bytes. Reopening the path here could validate a different file.
+    if expected_input_hashes is not None and metadata_digest != expected_input_hashes['source_metadata_sha256']:
+        raise ValueError("manual input metadata differs from the confirmed snapshot")
     provenance = source.get("provenance_type", "historical_development_only")
     if provenance not in {"historical_development_only", "simulation_only"}:
         raise ValueError("price source cannot declare sealed or unsupported provenance")
-    return history, {"raw_sha256": _sha256_bytes(raw), "data_revision": _sha256_bytes(raw), "provenance_type": provenance,
+    return history, {"raw_sha256": raw_digest, "data_revision": raw_digest, "provenance_type": provenance,
         "source_name": str(source.get("provider") or meta.get("exchangeName") or "Yahoo Finance chart"),
         "source_url": str(source.get("source_url") or "unknown"),
         "license_status": str(source.get("license_status") or "provider_terms_review_required"),
@@ -173,14 +183,16 @@ def load_spy_price_history(raw_json_path: str | Path, *, source_metadata_path: s
 
 
 def build_spy_feature_research_frame(raw_json_path: str | Path, *, task: FocusedTaskSpec | None = None,
-                                    source_metadata_path: str | Path | None = None
+                                    source_metadata_path: str | Path | None = None,
+                                    expected_input_hashes: dict | None = None
                                     ) -> tuple[pd.DataFrame, FocusedDatasetSnapshot, pd.DataFrame]:
     task = task or FocusedTaskSpec()
     if (task.exposure not in {"historical_development_only", "simulation_only"}
             or {k: v for k, v in task.to_dict().items() if k != "exposure"}
             != {k: v for k, v in FocusedTaskSpec().to_dict().items() if k != "exposure"}):
         raise ValueError("price research supports only the fixed development task")
-    history, source = load_spy_price_history(raw_json_path, source_metadata_path=source_metadata_path)
+    history, source = load_spy_price_history(raw_json_path, source_metadata_path=source_metadata_path,
+                                              expected_input_hashes=expected_input_hashes)
     if source["provenance_type"] == "simulation_only":
         task = replace(task, exposure="simulation_only")
     cap = feature_capability()
