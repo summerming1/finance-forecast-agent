@@ -514,3 +514,95 @@ button.fold-row:focus-visible{outline-offset:-2px}
  .manual-body .kv{gap:12px}
  .manual-body .kv>span:first-child{flex-shrink:0}
 }
+
+/* Reading the accepted comparison */
+.u1-overview,.u1-pair,.daily-modal,.delta-chart{font-variant-numeric:tabular-nums}
+.u1-overview{display:grid;grid-template-columns:1.12fr 2fr;gap:22px;align-items:center;margin-bottom:16px;background:linear-gradient(105deg,#f1efff,white 45%)}
+.u1-overview .u1-verdict h2{font-size:25px;margin:4px 0 3px;letter-spacing:-.04em}
+.u1-verdict small{color:var(--accent-dark);font-weight:500}
+.u1-verdict p{font-size:12px;line-height:1.6;max-width:30em}
+.u1-verdict .button{background:transparent;border:0;box-shadow:none;padding:0;color:var(--accent-dark);min-height:20px;height:auto;font-size:12px}
+.u1-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+.u1-metrics>div{display:grid;gap:9px;border-left:1px solid var(--line);padding-left:clamp(10px,1.35vw,24px);color:var(--sub);font-size:12px}
+.u1-metrics strong{font-size:clamp(17px,1.54vw,25px);line-height:1.4;letter-spacing:-.03em;color:var(--ink)}
+.u1-metrics small{font-size:12px}
+.u1-overview .gain,.daily-modal .gain,.delta-row .gain,.u1-num{color:#137560}
+.u1-overview .loss,.daily-modal .loss,.delta-row .loss,.u1-num.loss{color:#ae500e}
+.u1-pair{gap:16px;grid-template-columns:minmax(0,1.85fr) minmax(295px,1fr)}
+.u1-pair .fold-note{margin-top:12px}
+.delta-chart{margin:13px 0 0}
+.delta-axis{display:flex;justify-content:space-between;margin:0 112px 4px 80px;color:var(--sub);font-size:11px}
+.delta-row{display:grid;align-items:center;grid-template-columns:66px 1fr 100px;width:100%;padding:0 12px;height:36px;background:transparent;border:1px solid transparent;border-radius:7px;text-align:left;font-size:12px}
+.delta-row b{text-align:right;font-weight:550}
+.delta-row:hover{background:var(--wash)}
+.delta-row[aria-pressed=true]{background:#f5f4ff;border-color:#dfdcfc;color:var(--accent-dark);font-weight:600}
+.track{position:relative;height:100%;background:linear-gradient(to right,transparent calc(50% - .5px),#bdc1d0 calc(50% - .5px),#bdc1d0 calc(50% + .5px),transparent calc(50% + .5px))}
+.track i{position:absolute;height:11px;top:calc(50% - 5.5px);min-width:3px}
+.track .left{right:50%;background:#37a28d;border-radius:4px 0 0 4px}
+.track .right{left:50%;background:#eb9852;border-radius:0 4px 4px 0}
+.track .zero{left:calc(50% - 2px);min-width:4px;background:#9ca2ba;border-radius:3px}
+.u1-focus{display:flex;flex-direction:column;justify-content:space-between;gap:6px}
+.u1-num{font-size:28px;letter-spacing:-.035em;line-height:1.15}
+.u1-focus .u1-note{border-top:1px solid var(--line);padding:14px 0 3px;color:var(--ink);line-height:1.85}
+.u1-focus .button{width:100%}
+.u1-machine[open] .studio-card{margin:12px 0}
+.u1-machine>.row{flex-wrap:wrap}
+.modal-backdrop:has(.daily-modal){justify-content:flex-end;padding:0;background:#22254042;backdrop-filter:blur(1px)}
+.daily-modal{display:flex;flex-direction:column;width:655px;height:100dvh;max-height:100dvh;overflow:hidden;border-radius:18px 0 0 18px}
+.daily-modal .modal-body{overflow:auto;min-height:0;font-size:13px}
+.daily-content{overflow-wrap:anywhere}
+.daily-content h3{font-size:15px;color:var(--ink);margin:7px 0}
+.daily-content p{font-size:12px;margin:8px 0 16px}
+.daily-content .spread{flex-wrap:wrap}
+.day-counts{display:grid;grid-template-columns:repeat(3,1fr);background:var(--wash);border-radius:10px 10px 0 0;text-align:center;margin-top:12px;padding:12px 5px}
+.day-counts b{font-size:23px;color:var(--ink);margin-right:5px}
+.day-stripe{display:flex;gap:1px;overflow:hidden;border-radius:0 0 5px 5px}
+.day-stripe i{background:#c0c5d3;height:5px}
+.day-stripe .loss{background:#eb9852}
+.day-stripe .gain{background:#37a28d}
+.day-groups{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.day-groups>div{display:grid;gap:1px;border:1px solid var(--line);border-radius:10px;padding:10px 14px;font-size:12px}
+.day-groups b{font-size:17px}
+.day-table{width:100%;font-size:12px;text-align:right;border-collapse:collapse;white-space:nowrap}
+.day-table th,.day-table td{padding:8px 5px;border-bottom:1px solid var(--line)}
+.day-table td{color:var(--ink)}
+.day-table td:first-child,.day-table th:first-child{text-align:left}
+.day-table small{font-size:inherit;color:var(--sub)}
+.day-table th{position:sticky;top:-1px;background:var(--wash);z-index:1}
+.day-table i{display:block;height:2px;margin-left:auto;background:currentColor}
+.day-table tr.peak{background:#fff6ec}
+@media(max-width:1120px){
+ .u1-overview,.u1-pair{grid-template-columns:1fr}
+ .u1-overview{gap:15px;background:linear-gradient(#f5f4ff,white 67%)}
+ .u1-verdict{position:relative}
+ .u1-verdict .button{position:absolute;right:0;top:0}
+ .u1-metrics>div:first-child{padding-left:0;border:0}
+ .u1-focus{display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:6px 16px}
+ .u1-focus .u1-note{border:0;padding:0;grid-column:1;grid-row:2/4}
+ .u1-num{text-align:right;font-size:22px}
+ .u1-focus>p:not(.u1-note){text-align:right}
+}
+@media(max-width:620px){
+ .u1-overview .u1-verdict h2{font-size:22px}
+ .u1-metrics{grid-template-columns:1fr;gap:6px}
+ .u1-metrics>div,.u1-metrics>div:first-child{display:grid;grid-template-columns:1fr auto;gap:2px;padding:6px 0 0;border:0;border-top:1px solid var(--line);align-items:center}
+ .u1-metrics strong{grid-area:1/2/3/3}
+ .u1-metrics small{font-size:11px}
+ .delta-row{grid-template-columns:52px 1fr 85px;padding:0 4px;font-size:11px}
+ .delta-axis{margin:0 90px 4px 56px}
+ .u1-focus{display:flex;align-items:stretch}
+ .u1-focus>p:not(.u1-note),.u1-num{text-align:left}
+ .daily-modal{border-radius:0}
+ .daily-modal .modal-body{padding:14px}
+ .day-table{font-size:10px;line-height:1.65}
+ .day-table small{display:block}
+ .day-table td,.day-table th{padding:6px 1px}
+ .day-groups>div{padding:8px}
+ .day-groups b{font-size:15px}
+ .daily-content .row{gap:5px}
+}
+@media(max-width:620px){
+ .workspace-header .title-row:has([data-action="manual-open"])>.grow{flex-basis:100%}
+ .workspace-header .title-row:has([data-action="manual-open"]) .header-actions{width:100%}
+ .workspace-header .title-row:has([data-action="manual-open"]) .button{flex:1}
+}

@@ -825,6 +825,9 @@ def prepare_prompt(prompt, *, contract_version=CONTRACT, measurement_readings=Tr
     if batch:
         from .decision_batch import feedback_view
         c['batch_feedback'] = feedback_view(original, b)
+    if comparison_profile == 'observable_prediction_v1':
+        from .observable_prediction import window_groups
+        c['window_groups'] = window_groups(body)
     if comparison_profile == 'mechanical_transfer_v1':
         from .decision_comparison import source_obligations
         c['source_obligations'] = source_obligations(c)
@@ -991,6 +994,12 @@ def verify_prompt(prompt):
         if (c['comparison_profile'] not in set(COMPARISON_PROFILES.values()) - {None}
                 or c.get('basis_limit_version') != 1):
             raise ValueError('unregistered comparison profile')
+    if c.get('comparison_profile') == 'observable_prediction_v1':
+        from .observable_prediction import window_groups
+        if c.get('window_groups') != window_groups(original):
+            raise ValueError('window measurement index differs from visible comparisons')
+    elif 'window_groups' in c:
+        raise ValueError('window measurement index requires explicit selection')
     if c.get('comparison_profile') == 'mechanical_transfer_v1':
         from .decision_comparison import source_obligations
         if c.get('source_obligations') != source_obligations(c):
@@ -1375,6 +1384,9 @@ def expand_decision(response, prompt, *, accepted_context=None, _producer_order=
             budgets.append(author_design_budget(row['research_design'], authored) if 'research_design' in row else None)
         binding['design_budgets'] = budgets
         binding['comparison_profile'] = c['comparison_profile']
+        if c['comparison_profile'] == 'observable_prediction_v1':
+            from .observable_prediction import bind_predictions
+            binding['observable_predictions'] = bind_predictions(binding, canonical, comparison_sources)
     return canonical, binding
 
 

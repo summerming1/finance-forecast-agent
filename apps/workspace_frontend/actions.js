@@ -23,7 +23,30 @@ async function act(action,el){
  }
  case 'manual-preview':return submitManual(false);
  case 'manual-back':S.manual.preview=null;S.error='';showManual(S.manual);return;
+ case 'trace-id':{
+   S.traceId=el.dataset.id;S.traceOpen=true;S.fold=null;render(true);
+   document.querySelector('[data-action="trace-id"][aria-pressed="true"]')?.focus({preventScroll:true});return;
+ }
+ case 'daily':{
+   const args={...currentArgs(),candidate_id:el.dataset.id,fold_id:Number(el.dataset.fold)};
+   const scope=S.scope;
+   const result=await rpc('read_fold',args);
+   const active=currentArgs();
+   if(scope!==S.scope||args.campaign_id!==active.campaign_id||args.project_id!==active.project_id)return;
+   if(result.available&&Object.keys(args).some(k=>result[k]!==args[k]))throw new Error('当前批次已变化，请重新查看。');
+   document.querySelector('[data-action="daily"]')?.focus({preventScroll:true});
+   openModal('第 '+(args.fold_id+1)+' 折 · 逐日证据',result.available?dailyBody(result):'<p>缺少成对预测或完整日期，仍可查看原折次汇总。</p>',btn('close-modal','返回结果'));
+   document.querySelector('.modal').classList.add('daily-modal');return;
+ }
+ case 'day-order':{
+   const table=el.closest('.daily-content').querySelector('tbody');
+   const desc=el.dataset.order==='1';
+   table.append(...[...table.rows].sort((a,b)=>(desc?Number(b.dataset.delta)-Number(a.dataset.delta):0)||a.dataset.index-b.dataset.index));
+   for(const b of el.parentNode.children){b.setAttribute('aria-pressed',b===el);b.classList.toggle('active',b===el)}
+   return;
+ }
  case 'manual-fold':case 'manual-table':{
+   if(el.closest('.u1-machine'))S.traceOpen=true;
    if(action==='manual-fold')S.fold=Number(el.dataset.fold);
    else S.asTable=el.dataset.table==='true';
    render(true);

@@ -22,7 +22,9 @@ SLOTS_SELECTOR = 'evidence_decision_v7_slots'
 COMPARISON_SELECTOR = 'evidence_decision_v7_comparison'
 AUTHOR_BUDGET_SELECTOR = 'evidence_decision_v7_author_budget'
 TRANSFER_SELECTOR = 'evidence_decision_v7_transfer'
+OBSERVABLE_SELECTOR = 'evidence_decision_v7_observable_prediction'
 COMPARISON_PROFILES = {COMPARISON_SELECTOR: None, AUTHOR_BUDGET_SELECTOR: 'author_budget_v1',
+                       OBSERVABLE_SELECTOR: 'observable_prediction_v1',
                        TRANSFER_SELECTOR: 'mechanical_transfer_v1'}
 JUDGMENT_SELECTOR = 'evidence_decision_v7_judgments'
 DIRECT_TEST_SELECTOR = 'evidence_decision_v7_direct_tests'

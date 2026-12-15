@@ -23,6 +23,9 @@ TRANSFER_RULE = ('basis可省略为空。只把真正共同使用的F/E列入bas
 
 
 def profile_rules(profile):
+    from .observable_prediction import PROFILE, RULE
+    if profile == PROFILE:
+        return [BUDGET_RULE, RULE]
     if profile == 'author_budget_v1':
         return [BUDGET_RULE]
     if profile == 'mechanical_transfer_v1':
@@ -133,6 +136,9 @@ def shape(root, contract):
                                     {'type': 'string', 'maxLength': 16},
                                     wire._array(wire._enum(contract['bindings']['controls']), 2, 1)]}}
             branch['required'].append('compare')
+            if contract.get('comparison_profile') == 'observable_prediction_v1':
+                from .observable_prediction import shape as prediction_shape
+                props['prediction'] = prediction_shape(contract)
         if contract.get('comparison_profile') == 'mechanical_transfer_v1':
             transfer_shape(branch)
 
@@ -198,6 +204,9 @@ def project(raw, original):
     for action in raw['actions']:
         if c.get('comparison_profile') == 'mechanical_transfer_v1':
             apply_transfer(action)
+        if c.get('comparison_profile') == 'observable_prediction_v1':
+            # Bind from the original after resolving slots, never from this projection.
+            action.pop('prediction', None)
         (slot, reason), = action['reason'].items()
         action['slot'], action['reason'] = slot, reason
         selected = action.pop('basis')

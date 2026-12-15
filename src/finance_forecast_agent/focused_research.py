@@ -1929,6 +1929,15 @@ class FocusedResearchController:
                     if request_row is not None:request_row.update(status=query_result['status'],result_ids=[eid])
                 elif request_row is not None and hypothesis['action_type']=='diagnose':
                     request_row.update(status='result_not_visible_in_this_arm',result_ids=[])
+                if (request_row and self.diagnostic_policy['diagnostic_visibility']=='on'
+                        and (plan.get('advisor_wire_binding') or {}).get('observable_predictions')):
+                    from .observable_prediction import observation
+                    for declared in plan['advisor_wire_binding']['observable_predictions']:
+                        if declared['request_id'] == request['id']:
+                            request_row['observable_prediction'] = {
+                                'slot': declared['slot'], 'prediction': declared['prediction'],
+                                'observation': observation(declared, request_row, query_result),
+                                'scientific_review': 'NOT_RUN'}
         for result in results.values():
             accepted=self._runtime.accepted(result.candidate.candidate_id)
             if not accepted:continue
@@ -1992,6 +2001,9 @@ class FocusedResearchController:
         use_active_view = self.model_mode and advisor_response_wire(self.advisor_wire_version) in {'evidence_decision_v3', 'evidence_decision_v4', 'evidence_decision_v5', 'evidence_decision_v6', 'evidence_decision_v7'} and not context['reference']
         prompt['evidence_research'] = working_evidence_context(
             context, version=ACTIVE_WORKING_VIEW if use_active_view else LEGACY_WORKING_VIEW)
+        if getattr(self, 'advisor_wire_version', None) == 'evidence_decision_v7_observable_prediction':
+            from .observable_prediction import restrict_feedback
+            restrict_feedback(prompt['evidence_research'], self.diagnostic_policy['diagnostic_visibility']=='on')
         prompt['available_objects']=list(results)
         variables=self._diagnostic_variable_catalog(results)
         prompt['available_variable_definitions']=variables

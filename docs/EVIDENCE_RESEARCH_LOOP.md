@@ -1,3 +1,24 @@
+## 2026-12-15　R2-01b 开发协议与诊断反馈
+
+唯一处理为让顾问在原答里把可观测预测绑定到它选择的窗口分组测量。沿用 V7 表单 12 和 author_budget_v1 规则。只在开发配置显式指定 `advisor_wire_version=evidence_decision_v7_observable_prediction`，无界面入口，不更改默认。对照为 `evidence_decision_v7_author_budget`。旧批次按原选择恢复，不叠加机械转移、额外查询或第二个评估器。该选择沿用原调用授权，不能据此发起真实调用。
+
+对单轴窗口比较中尚未看过的 `paired_group_loss`，同一动作的 tests 只能有一个精确命题。既有 H 短柄或本答的新别名均由原编译器解析。顾问自己填下列 prediction，沿原字段写出 expected、若相反或信息不足如何处理，以及可检验的主张。这里只示意一个槽位内的新增字段。
+
+```json
+{"prediction":{"kind":"observable","axis":"frozen_volatility","fold_id":2,"group":"high_volatility","direction":"higher"}}
+```
+
+fold_id 从 0 开始。两种组为 high_volatility、other。higher/lower 指对象的组内 MAE 相对参照更高或更低。组由参照冻结。window_groups.views 只列可以跟随的开发折外窗口比较。pairs_only 提示显式对象数组，不给作用域不明的原读数补范围。request 仅表示可申请，seen 只读或显式审计。数组、describe、audit 不能绕过对未见量的要求。非试点操作按原规则，不可附加本字段。
+
+原答和冻结请求在原绑定内按槽、命题版本、evidence_request.id 及有向对象核对。运行记录的 hypothesis_id 仍由原逻辑分配。执行后按该请求核原始 DQ-05 回执，在 evidence_research.requests 的 observable_prediction 中保留声明及观察。缺失、未执行、失败、无样本、持平、方向相符或相反分别记账。摘要不新增证据。工作视图裁掉对应结果时不回填其数字。下一次合法规划才可能有顾问判断，不为末轮加请求。自由文本与声明相悖仍需独立审阅。
+
+## 2026-12-14　R2-01a｜离线检查窗口比较能直接检验什么
+
+只在合成开发材料上运行 `scripts/observable_review.py`。控制使用 author_budget_v1 的原始严格编译，试验在同请求同原答上对照额外的人工结构声明。保留 tests、动机、依据、反证、分支和停止原文。不把注释发给模型，不叠加 mechanical_transfer_v1，不作为执行准入条件。缺原件不能声称回放。
+
+仅沿所选开发折外比较读取原合同和已见索引。配对 DQ-05 按参照冻结的波动组逐折读样本量与双方 MAE，候选减参照为正表示候选更差。可以申请不等于执行成功。无样本不投票，换向重新核验。按训练样本数分组超出工具能力，旧关系是否为主因不能由组内差直接识别。有歧义、缺声明、多命题共用单条预测时留待评读，不代写预测。消融、审计与有据停止走原合同。
+
+本轮不改变对外协议或研究行为。旧 B 仍 NO-GO。下一张独立任务 U1 只读解释既有结果。未来需另行批准 R2-01b 的版本化接线与真实对照，禁止延用历史额度和权限。
 
 
 ## 2026-11-26 同条件开发对照与作者设计预算

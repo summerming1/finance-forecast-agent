@@ -1,5 +1,6 @@
 """Real local worker, approved synthetic fixture, and the mounted Streamlit component."""
 
+import hashlib
 import json
 import os
 import socket
@@ -99,6 +100,14 @@ def test_manual_research_approved_input_to_verified_report(tmp_path):
                     report = z.read("REPORT.html").decode()
                     assert "用户选窗口" in report and "相对 MAE 改善" in report
                     assert "不可比较。" not in report
+                    assert "逐日证据" in report and "<th>折次</th>" in report
+                    assert "<th>fold</th>" not in report
+                    evidence, = json.loads(z.read("daily_evidence.json"))
+                    assert evidence["campaign_id"] == cid
+                    assert [f["fold_number"] for f in evidence["folds"]] == [1, 2, 3, 4]
+                    assert evidence["folds"][2]["better"] == (33 if window == 756 else 28)
+                    for ref in json.loads(z.read("research_package.json"))["files"]:
+                        assert hashlib.sha256(z.read(ref["path"])).hexdigest() == ref["sha256"]
 
             try:
                 expect(frame.locator(".brand-name")).to_be_visible(timeout=30000)
@@ -155,6 +164,27 @@ def test_manual_research_approved_input_to_verified_report(tmp_path):
                     expect(fold).to_have_attribute("aria-pressed", "true")
                     if window == 756:
                         screens("result")
+                        expect(result).to_contain_text("90.75%")
+                        expect(result).to_contain_text("上升 1.27%")
+                    act("daily")
+                    daily = frame.locator(".daily-content")
+                    expect(daily.locator("tbody tr")).to_have_count(63, timeout=30000)
+                    expect(daily).to_contain_text("33 天改善" if window == 756 else "28 天改善")
+                    if window == 756:
+                        expect(daily).to_contain_text("其他日平均变差")
+                        expect(daily).to_contain_text("2023-04-25")
+                        daily.locator('[data-order="1"]').click()
+                        expect(daily.locator("tbody tr").first).to_contain_text("2023-04-25")
+                        screens("daily")
+                    page.keyboard.press("Escape")
+                    expect(daily).to_have_count(0)
+                    expect(frame.locator('[data-action="daily"]')).to_be_focused()
+                    frame.locator('[data-action="manual-fold"][data-fold="0"]').click()
+                    act("daily")
+                    expect(daily).to_contain_text("无样本", timeout=30000)
+                    if window == 756:
+                        expect(daily).to_contain_text("63 天持平")
+                    page.keyboard.press("Escape")
                     frame.locator('[data-action="manual-table"][data-table="true"]').click()
                     expect(frame.locator(".fold-list")).to_be_visible()
                     check_export(cid, window)
@@ -168,6 +198,48 @@ def test_manual_research_approved_input_to_verified_report(tmp_path):
                 frame.locator('[data-drawer="judgment"]').first.click()
                 expect(frame.locator(".drawer").first).to_be_visible()
                 page.screenshot(path=out / "evidence.png")
+                page.keyboard.press("Escape")
+                frame.locator(f'.manual-log[data-campaign="{ids[1]}"]').click()
+                page.wait_for_url(lambda url: ids[1] in str(url))
+                page.reload()
+                expect(frame.locator(".u1-overview")).to_contain_text("下降 0.60%", timeout=30000)
+                ready()
+                check_export(ids[1], 756)
+
+                # The existing deterministic two-batch protocol shares the read-only detail.
+                from test_focused_r6_workspace import _wait_task
+                from test_manual_workspace import _attempts, _confirmed
+                from workspace_ui_service import WorkspaceUI, mission
+
+                service = WorkspaceUI(tmp_path / "isolated.db", default_project=tmp_path / "multi")
+                form = {"raw_path": str(raw), "source_metadata": str(source), "input_kind": "yahoo",
+                        "mode": "deterministic", "entry_mode": "goal", "change_scope": "feature_window",
+                        "allowed_feature_groups": ["base_lags", "momentum", "volatility"],
+                        "diagnostic_mode": "on", "feature_strategy": {"arm": "adaptive_batch", "search_seed": 7},
+                        "preset": "quick", "data_consent": True}
+                job = service.execute("create", _confirmed(service, form), "u1-synthetic-two-batch")
+                task = _wait_task(mission.workspace_queue(service.state_path), job["task_id"], timeout=120)
+                assert task.status == "completed", Path(task.log_path).read_text()
+                before = _attempts(service)
+                pid, cid = job["project_id"], job["campaign_id"]
+                saved = service.snapshot(pid, cid)["current"]["payload"]
+                assert len(saved["rounds"]) == 2
+                assert saved["resource_usage"]["provider"]["http_requests"] == 0
+                page.goto(f"{base}/?project={pid}&campaign={cid}")
+                section = frame.locator(".u1-machine")
+                expect(section).to_contain_text("机器规划", timeout=30000)
+                section.locator("summary").click()
+                section.locator('[data-action="trace-id"]').last.click()
+                section.locator('[data-fold="2"]').first.click()
+                section.scroll_into_view_if_needed()
+                screens("journey")
+                section.locator('[data-action="daily"]').click()
+                expect(daily.locator("tbody tr")).to_have_count(63, timeout=30000)
+                expect(daily).to_contain_text(cid)
+                screens("multi")
+                page.keyboard.press("Escape")
+                assert _attempts(service) == before
+                assert service.snapshot(pid, cid)["current"]["payload"] == saved
                 assert not errors
             except Exception:
                 page.screenshot(path=out / "failure.png")

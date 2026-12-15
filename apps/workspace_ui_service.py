@@ -13,6 +13,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import workspace_evidence as evidence
+
 from finance_forecast_agent import research_mission as mission
 from finance_forecast_agent.focused_data import FocusedTaskSpec
 from finance_forecast_agent.focused_identity import file_sha256, identity
@@ -34,7 +36,7 @@ FORM_FIELDS = {
 BUDGET_FIELDS = {'max_rounds', 'max_new_candidates_per_round', 'max_fit_calls', 'max_advisor_calls',
                  'max_http_requests', 'max_provider_seconds'}
 MUTATIONS = {'register_project', 'create', 'refit', 'continue', 'resume', 'review', 'cancel'}
-ACTIONS = MUTATIONS | {'preflight', 'preview_continue', 'download_model', 'export_research', 'literature'}
+ACTIONS = MUTATIONS | {'read_fold', 'preflight', 'preview_continue', 'download_model', 'export_research', 'literature'}
 
 
 def _text(value: Any, *, required: bool = False, maximum: int = 4096) -> str:
@@ -371,7 +373,9 @@ class WorkspaceUI:
                 if prediction['candidate_id'] != reference_id or prediction['campaign_id'] != campaign_id:
                     raise ValueError('prediction display identity mismatch')
                 for fold_id in sorted({r['fold_id'] for r in rows}):
-                    dates = [r['session_date'] for r in rows if r['fold_id'] == fold_id]
+                    dates = [r.get('session_date') for r in rows if r['fold_id'] == fold_id]
+                    if not all(isinstance(d, str) and d for d in dates):
+                        continue
                     evaluation_windows.append({'fold_id': fold_id, 'start': min(dates),
                                                'end': max(dates), 'count': len(dates)})
         result['current'] = {'payload': payload, 'task': current['task'], 'link': current['link'],
@@ -387,6 +391,8 @@ class WorkspaceUI:
                              'best_comparison': build_candidate_comparison(payload, current['accepted_manifests'], payload['best_candidate_id']) if payload.get('best_candidate_id') else None,
                              'comparison': build_candidate_comparison(payload, current['accepted_manifests'], selected)
                              if selected else None}
+        if evidence.allowed(current):
+            result['current']['fold_evidence'] = evidence.summaries(payload, result['current']['candidate_comparisons'])
         return result
 
     def _once(self, action: str, args: dict, operation_id: str, run) -> dict:
@@ -446,6 +452,8 @@ class WorkspaceUI:
             return self._once(action, args, operation_id, create)
         pid, cid = _text(args.get('project_id', ''), required=True), _text(args.get('campaign_id', ''), required=True)
         current = mission.workspace_campaign(self.state_path, pid, cid, tenant_id=self.tenant_id)
+        if action == 'read_fold':
+            return evidence.read_fold(self.store, current, args)
         candidate = args.get('candidate_id', '')
         if action in {'refit', 'continue', 'preview_continue', 'download_model'} and candidate not in current['projection']['candidate_details']:
             raise ValueError('Select an actual accepted candidate from this campaign')
@@ -470,7 +478,8 @@ class WorkspaceUI:
                              tenant_id=self.tenant_id), f'{candidate}-{rid}.zip')
         if action == 'export_research':
             _, path = mission.export_workspace_package(self.state_path, pid, cid, tenant_id=self.tenant_id)
-            return _download(Path(path).read_bytes(), cid + '.research-package.zip')
+            return _download(evidence.annotated_download(self.store, current, Path(path).read_bytes()),
+                             cid + '.research-package.zip')
         def mutate():
             if action == 'refit':
                 root = mission.refit_workspace_model(self.state_path, pid, cid, candidate, tenant_id=self.tenant_id)
